@@ -469,6 +469,13 @@ These come from a request made with a [personal access token](/api-reference/aut
 - **Problem:** The same identifier, such as a vault address or an id, was given different values in the query and in the body of the request. The error lists the `fields` in conflict.
 - **Solution:** Give each identifier once, in the place the endpoint documents.
 
+<span id="invalid-request-identifiers" className="error-alias" />
+
+### `invalid_request_identifiers`
+- **Status:** 400
+- **Problem:** An identifier, such as a vault address or an id, was sent as more than one value: the same key twice in the query (`?vaultAddress=0xa&vaultAddress=0xb`), or an array or an object in the body. An identifier is one value. The error lists the `fields` that were refused, never their values, and nothing was read or changed.
+- **Solution:** Send each identifier once, as a single value, in the place the endpoint documents. To list several vaults, make one request per vault.
+
 <span id="agent-classification-change-not-allowed" className="error-alias" />
 
 ### `agent_classification_change_not_allowed`
