@@ -4112,7 +4112,7 @@
             }
           },
           "400": {
-            "description": "The vault or table is not RESTRICTED, so it needs no approval (`agent_step_up_not_required`), the body has no usable `vaultAddress` (`invalid_agent_step_up_request`), or the address was named differently in the query and the body (`conflicting_request_identifiers`).",
+            "description": "The vault or table is not RESTRICTED, so it needs no approval (`agent_step_up_not_required`), the body has no usable `vaultAddress` (`invalid_agent_step_up_request`), the address was named differently in the query and the body (`conflicting_request_identifiers`), or `vaultAddress` was sent as an array or an object instead of one value (`invalid_request_identifiers`).",
             "content": {
               "application/json": {
                 "schema": {
