@@ -15,31 +15,37 @@ Here is what an error response looks like:
 {
   "error": {
     "requestId": "3f2b8c1e-5a7d-4e9b-9c2a-1d6e8f0a4b7c",
-    "message": "Invalid address submitted",
-    "errorCode": "invalid_wallet_address",
-    "docUrl": "https://docs.rootkey.ai/api-reference/errors#invalid-wallet-address",
-    "timestamp": "2024-05-19T16:24:37.884Z"
+    "message": "expirationDate must be a date and time in ISO 8601 format, for example 2030-01-31T23:59:59Z",
+    "errorCode": "invalid_request_arguments",
+    "docUrl": "https://docs.rootkey.ai/api-reference/errors#invalid-request-arguments",
+    "timestamp": "2026-11-29T16:24:37.884Z",
+    "details": [
+      {
+        "field": "expirationDate",
+        "message": "expirationDate must be a date and time in ISO 8601 format, for example 2030-01-31T23:59:59Z"
+      }
+    ]
   }
 }
 ```
 
-Branch on `errorCode` rather than on `message` when you handle an error in code, and quote the `requestId` when you contact support about a failed request. A few responses carry no `errorCode`; the table below says which.
+Branch on `errorCode` rather than on `message` when you handle an error in code, and quote the `requestId` when you contact support about a failed request. `details` is present when the error names the fields it is about. A few responses carry no `errorCode`; the table below says which.
 
 # HTTP Status Codes
 
 | Status | When the API sends it |
 | --- | --- |
-| `400` Bad Request | The request failed a check, and the `errorCode` says which. A step ROOTKey runs on your behalf can also refuse it ([`request_rejected`](#request_rejected)). A body that cannot be parsed, such as invalid JSON, also gets a `400`, without an `errorCode`. A personal access token adds [`organization_header_required`](#organization_header_required), and a request that carries both an API key and a personal access token gets [`conflicting_credentials`](#conflicting_credentials). |
-| `401` Unauthorized | The `x-api-key` header is missing, or the key is malformed, unknown, inactive or belongs to the other data set (test or live). Every one of these gets the same `401` with the `message` `Access Denied` and no `errorCode`, so the response never says which it was. A personal access token that is missing, malformed, unknown, revoked or expired gets one identical `401`, so the response never says which. |
-| `403` Forbidden | The key is valid, but the request is not allowed: for example, your organization has no subscription ([`resource_not_found`](#resource_not_found)), your plan does not include the feature ([`unauthorized_access`](#unauthorized_access), or [`feature_not_found`](#feature_not_found) for an audit report), an access rule set for your organization blocks the request ([`access_policy_denied`](#access_policy_denied)), or a Restricted vault is being downloaded from a country your organization does not allow ([`geofence_blocked`](#geofence_blocked)). A personal access token can also be refused because the organization, the user or the token does not allow the request: see [Personal access tokens and agents](#personal-access-tokens-and-agents). |
+| `400` Bad Request | The request failed a check, and the `errorCode` says which. A step ROOTKey runs on your behalf can also refuse it, and then you get that step's own code when this page documents it, or [`invalid_request_arguments`](#invalid_request_arguments) when it does not. A body that cannot be parsed, such as invalid JSON, also gets a `400`, without an `errorCode`. A personal access token adds [`organization_header_required`](#organization_header_required), and a request that carries both an API key and a personal access token gets [`conflicting_credentials`](#conflicting_credentials). |
+| `401` Unauthorized | A step ROOTKey runs on your behalf did not accept the credentials it was given ([`unauthorized_access`](#unauthorized_access)). Otherwise, the `x-api-key` header is missing, or the key is malformed, unknown, inactive or belongs to the other data set (test or live). Every one of these gets the same `401` with the `message` `Access Denied` and no `errorCode`, so the response never says which it was. A personal access token that is missing, malformed, unknown, revoked or expired gets one identical `401`, so the response never says which. |
+| `403` Forbidden | The key is valid, but the request is not allowed: for example, a step ROOTKey runs on your behalf refused it ([`invalid_permission`](#invalid_permission)), your organization has no subscription ([`resource_not_found`](#resource_not_found)), your plan does not include the feature ([`unauthorized_access`](#unauthorized_access), or [`feature_not_found`](#feature_not_found) for an audit report), an access rule set for your organization blocks the request ([`access_policy_denied`](#access_policy_denied)), or a Restricted vault is being downloaded from a country your organization does not allow ([`geofence_blocked`](#geofence_blocked)). A personal access token can also be refused because the organization, the user or the token does not allow the request: see [Personal access tokens and agents](#personal-access-tokens-and-agents). |
 | `404` Not Found | The vault, table, file, record or recovery point does not exist in your organization ([`resource_not_found`](#resource_not_found)). A path the API does not have also gets a `404`, with an HTML body instead of JSON; so does `GET /me`, `GET /organizations` or `GET /organization` with an API key, because only a personal access token can call them. |
 | `409` Conflict | The request conflicts with the current state of the resource, such as adding a version to a deleted file. Restore the file first. |
 | `410` Gone | The vault, file or record was permanently removed, so it can no longer be restored or downloaded. A direct upload that expired ([`file_upload_expired`](#file_upload_expired)) also gets it, and so does Create file where it is turned off ([`legacy_file_upload_disabled`](#legacy_file_upload_disabled)). |
-| `413` Payload Too Large | The upload or the request body is larger than the API accepts. A direct upload over 5 GiB gets [`file_too_large`](#file_too_large); otherwise there is no `errorCode`. |
-| `422` Unprocessable Entity | A direct upload was refused because what was stored is not what you declared: [`file_upload_checksum_mismatch`](#file_upload_checksum_mismatch) or [`file_upload_size_mismatch`](#file_upload_size_mismatch). |
-| `429` Too Many Requests | Too many requests in a short time (`rate_limit_exceeded`). Wait the number of seconds in the `Retry-After` header before you retry. See [Rate Limits](/pages/rate-limits). A direct upload can also get it when your organization has too many uploads open: [`too_many_open_file_uploads`](#too_many_open_file_uploads) or [`too_many_open_file_upload_bytes`](#too_many_open_file_upload_bytes). |
+| `413` Payload Too Large | The upload or the request body is larger than the API accepts. A direct upload over 5 GiB gets [`file_too_large`](#file_too_large), and a request that a step ROOTKey runs on your behalf found too large gets [`payload_too_large`](#payload_too_large); otherwise there is no `errorCode`. |
+| `422` Unprocessable Entity | A step ROOTKey runs on your behalf could not process the request ([`invalid_request_arguments`](#invalid_request_arguments)). A direct upload was refused because what was stored is not what you declared: [`file_upload_checksum_mismatch`](#file_upload_checksum_mismatch) or [`file_upload_size_mismatch`](#file_upload_size_mismatch). |
+| `429` Too Many Requests | Too many requests in a short time (`rate_limit_exceeded`). Wait the number of seconds in the `Retry-After` header before you retry. See [Rate Limits](/pages/rate-limits). A limit of your plan reached by a step ROOTKey runs on your behalf also gets it ([`usage_limit_exceeded`](#usage_limit_exceeded)), and waiting does not help until the plan changes. A direct upload can also get it when your organization has too many uploads open: [`too_many_open_file_uploads`](#too_many_open_file_uploads) or [`too_many_open_file_upload_bytes`](#too_many_open_file_upload_bytes). |
 | `500` Internal Server Error | ROOTKey could not complete the request: [`internal_error`](#internal_error), or [`creation_outcome_unknown`](#creation_outcome_unknown) for an upload whose outcome is unknown. |
-| `503` Service Unavailable | ROOTKey is too busy to take the request for a moment ([`service_unavailable`](#service_unavailable)). Wait the number of seconds in the `Retry-After` header before you retry. |
+| `503` Service Unavailable | ROOTKey cannot take the request at this moment: it is busy, a part of it that your request needs cannot be reached for a moment, or a service it depends on did not answer in time ([`service_unavailable`](#service_unavailable)). Wait the number of seconds in the `Retry-After` header before you retry. |
 
 # Retrying a failed request
 
@@ -48,10 +54,10 @@ Whether a failed request is safe to send again depends on the response. Decide f
 | Response | Send it again? |
 | --- | --- |
 | `429` [`rate_limit_exceeded`](#rate_limit_exceeded) | Yes, after the number of seconds in the `Retry-After` header. ROOTKey refused the request before doing anything. |
-| `503` [`service_unavailable`](#service_unavailable) | Yes, after the number of seconds in the `Retry-After` header. For an upload, check the vault first, as the entry describes. |
+| `503` [`service_unavailable`](#service_unavailable) | Yes, after the number of seconds in the `Retry-After` header, with a growing pause and a limit on the attempts, as the entry describes. |
 | `500` [`creation_outcome_unknown`](#creation_outcome_unknown) | Not automatically. Check whether the file is in the vault first, as the entry describes. |
 | Any other `500`, with [`internal_error`](#internal_error) or without an `errorCode` | A request that only reads: yes, after a pause that grows with each attempt. An upload: check the vault first, because it may have been anchored. Any other request: retry later, and contact support if it keeps failing. |
-| `400` [`usage_limit_exceeded`](#usage_limit_exceeded) | No. The same request fails the same way until the plan's limit resets or the plan changes. |
+| `400` or `429` [`usage_limit_exceeded`](#usage_limit_exceeded) | No. The same request fails the same way until the plan's limit resets or the plan changes. |
 | Any other `4xx` | No. Correct the request first: the `errorCode` and the `message` say what is wrong. |
 
 Add a little random delay to every wait, so that clients refused together do not all come back together.
@@ -63,6 +69,52 @@ Add a little random delay to every wait, so that clients refused together do not
     in heading ids (#resource_not_found), so without the alias the link opens the top of the page.
     Give every new entry one too; the error-alias class in style.css keeps it clear of the sticky
     header. */}
+
+## General errors
+
+These answer a request that ROOTKey, or a step it runs on your behalf, cannot accept, and that no more specific code describes. The status tells you the class of the problem; the `message` and, where it is present, `details` tell you what to change. None of them is worth sending again unchanged.
+
+<span id="invalid-request-arguments" className="error-alias" />
+
+### `invalid_request_arguments`
+- **Status:** 400 when a field of your request is not valid. Another `4xx`, such as `409`, `422` or `408`, when a step ROOTKey runs on your behalf refuses the request and this page has no more specific code for it.
+- **Problem:** A field of your request has a value ROOTKey cannot use: a date that is not a date, a number out of range, an identifier of the wrong shape. ROOTKey checks the request before it stores anything, so **nothing was created or changed**. The `message` names the field and the format it expects, and the `details` array lists every field that is wrong as a `field` and a `message`. It never repeats the value you sent. For example, creating a file with `expirationDate` set to `not-a-date` answers:
+
+  ```JSON
+  {
+    "error": {
+      "requestId": "3f2b8c1e-5a7d-4e9b-9c2a-1d6e8f0a4b7c",
+      "message": "expirationDate must be a date and time in ISO 8601 format, for example 2030-01-31T23:59:59Z",
+      "errorCode": "invalid_request_arguments",
+      "docUrl": "https://docs.rootkey.ai/api-reference/errors#invalid-request-arguments",
+      "timestamp": "2026-11-29T16:24:37.884Z",
+      "details": [{ "field": "expirationDate", "message": "expirationDate must be a date and time in ISO 8601 format, for example 2030-01-31T23:59:59Z" }]
+    }
+  }
+  ```
+- **Solution:** Correct each field named in `details`, then send the request again. Dates and times are written in ISO 8601: `2030-01-31T23:59:59Z`, with an offset such as `2030-01-31T23:59:59+02:00`, or as a date alone, `2030-01-31`. To create a file that never expires, leave `expirationDate` out. Identifiers, such as the id of a notification, are UUIDs: copy them from a response instead of typing them. If every field looks right to you, contact [support@rootkey.ai](mailto:support@rootkey.ai) quoting the `requestId`.
+
+  ```bash
+  curl -X POST "https://api.rootkey.ai/api-v1/files" \
+    -H "x-api-key: $ROOTKEY_API_KEY" \
+    -F "ownerVault=0xYourVault" \
+    -F "expirationDate=2030-01-31T23:59:59Z" \
+    -F "file=@contract.pdf"
+  ```
+
+<span id="invalid-permission" className="error-alias" />
+
+### `invalid_permission`
+- **Status:** 403
+- **Problem:** Your credentials are valid, but they do not allow what the request asks for: the user or the role behind the request has no permission on that resource, or a step ROOTKey runs on your behalf refused it for that reason. Nothing was created or changed.
+- **Solution:** Ask an administrator of your organization to give the user or the role the permission the request needs, or send the request with a credential that has it, then send the request again. Repeating it with the same credential gets the same answer. The more specific `403` codes on this page, such as [`access_policy_denied`](#access_policy_denied) and [`insufficient_scope`](#insufficient_scope), name their own cause: branch on `errorCode`.
+
+<span id="payload-too-large" className="error-alias" />
+
+### `payload_too_large`
+- **Status:** 413
+- **Problem:** The request, or what it carries, is larger than the endpoint accepts. The `message` says what was too large and, when it applies, the limit. Nothing was created or changed.
+- **Solution:** Send less in one request: a smaller file, fewer items, a shorter text. A file too large for the endpoint you used goes through the [direct upload](/api-reference/platform/endpoint/files/direct-uploads) instead, which takes files up to 5 GiB (see [`file_too_large`](#file_too_large) beyond that). Sending the same request again always fails the same way.
 
 ## Vaults, files and records
 
@@ -83,7 +135,7 @@ Add a little random delay to every wait, so that clients refused together do not
 <span id="resource-not-found" className="error-alias" />
 
 ### `resource_not_found`
-- **Status:** 404; 403 when it is your organization's subscription that is missing
+- **Status:** 404; 403 when it is your organization's subscription that is missing. It is also the code of any `404` that a step ROOTKey runs on your behalf answers without a more specific one.
 - **Problem:** Something the request refers to, such as a vault, table, file, record or recovery point, does not exist in your organization. With status `403` and the message `Subscription not found`, ROOTKey could not find your organization's subscription.
 - **Solution:** Check the identifier against the resources your organization owns, for example by [listing the vault's files](/api-reference/platform/endpoint/files/get-files). For a missing subscription, check your organization's plan in the ROOTKey app, and contact [support@rootkey.ai](mailto:support@rootkey.ai) if it is active.
 
@@ -258,7 +310,7 @@ Add a little random delay to every wait, so that clients refused together do not
 <span id="unauthorized-access" className="error-alias" />
 
 ### `unauthorized_access`
-- **Status:** 403 when you create a recovery point; 400 on other endpoints
+- **Status:** 403 when you create a recovery point; 400 on other endpoints; 401 when a step ROOTKey runs on your behalf did not accept the credentials it was given
 - **Problem:** Your organization's plan does not include a feature the request needs. For example, [creating a recovery point](/api-reference/platform/endpoint/recovery/schedule-recovery-point) needs Bulk Recovery, which not every plan includes. The `message` names your plan and the feature, and the plan that unlocks it when there is one: `Your <plan> plan does not include <feature>. Upgrade to <plan> to unlock it.` The error's `details` object is the one described under [`usage_limit_exceeded`](#usage_limit_exceeded), with `limit` and `current` set to `null` and `required_plan` naming the cheapest plan that includes the feature.
 - **Solution:** Move to a plan that includes the feature: `upgrade_url` links to the upgrade page, and [contact@rootkey.ai](mailto:contact@rootkey.ai) can define a plan for your needs. Repeating the request does not help until the plan changes. Other `403` errors share this status, so branch on `errorCode`: [`access_policy_denied`](#access_policy_denied), for instance, depends on where the request comes from, not on your plan.
 
@@ -279,7 +331,7 @@ Add a little random delay to every wait, so that clients refused together do not
 <span id="usage-limit-exceeded" className="error-alias" />
 
 ### `usage_limit_exceeded`
-- **Status:** 400
+- **Status:** 400; 429 when a step ROOTKey runs on your behalf reports that a limit was reached
 - **Problem:** The request would take your organization over one of its plan's limits, such as the number of API requests, files, records or vaults.
 - **Solution:** The error's `details` object names the limit: `feature`, `limit`, `current` and `plan`, with an `upgrade_url` where you can move to a larger plan. To define a plan for your needs, contact [contact@rootkey.ai](mailto:contact@rootkey.ai).
 
@@ -293,30 +345,70 @@ Add a little random delay to every wait, so that clients refused together do not
 <span id="service-unavailable" className="error-alias" />
 
 ### `service_unavailable`
-- **Status:** 503
-- **Problem:** ROOTKey is too busy to take the request for a moment. Nothing was wrong with the request. The `Retry-After` header, and `retryAfterSeconds` in the error, give the number of seconds to wait. Unlike most errors, this response carries no `docUrl`.
-- **Solution:** Wait that many seconds, then send the request again, with a little random delay added so that clients refused together do not all come back together, and stop after a few attempts if your integration retries automatically. ROOTKey normally refuses the request before it has done anything, so sending it again is safe, with one exception: an upload. If the busy moment came after ROOTKey had sent the file for anchoring, the file may be anchored already, so before sending it again, check the vault as described under [`creation_outcome_unknown`](#creation_outcome_unknown). If the `503` keeps coming back, contact [support@rootkey.ai](mailto:support@rootkey.ai), quoting the `requestId` when the error carries one.
+- **Status:** 503, with a `Retry-After` header
+- **Problem:** ROOTKey could not take the request at this moment, and nothing was wrong with the request. It happens when ROOTKey is busy with other work, when a part of it that your request needs is restarting or cannot be reached for a moment, and when a service ROOTKey depends on does not answer in time. It is also what you get when ROOTKey could not prepare the anchoring of a file or record, which says nothing about your request: nothing was signed or recorded, and the same request may succeed a little later. The request was refused before it changed anything. The `Retry-After` header, and `retryAfterSeconds` in the error, give the number of seconds to wait before you send it again. Unlike most errors, this response carries no `docUrl`, and its `message` is always the same, because what failed is not something you can act on:
+
+  ```JSON
+  {
+    "error": {
+      "requestId": "3f2b8c1e-5a7d-4e9b-9c2a-1d6e8f0a4b7c",
+      "message": "The service is temporarily overloaded. Retry the request shortly.",
+      "errorCode": "service_unavailable",
+      "retryAfterSeconds": 2,
+      "timestamp": "2026-11-29T16:24:37.884Z"
+    }
+  }
+  ```
+- **Solution:** Wait, then send the same request again. This is the one error that is meant to be retried.
+  - **How long to wait.** At least the number of seconds in `Retry-After`. The header carries whole seconds. Never retry sooner, and never retry in a tight loop: a service that is struggling is helped by clients that back off.
+  - **What backoff to use.** Start from `Retry-After`, double the wait after each failed attempt (exponential backoff), add a random delay (jitter) so that clients refused together do not all come back together, cap the wait, and stop after a few attempts. For example: wait `max(Retry-After, 1)` seconds, then twice that, then four times, never more than 30 seconds, add up to 25% random delay each time, and give up after 5 attempts.
+
+    ```javascript
+    async function withRetry(send, maxAttempts = 5, capSeconds = 30) {
+      for (let attempt = 1; ; attempt++) {
+        const response = await send();
+        if (response.status !== 503 || attempt === maxAttempts) return response;
+
+        const asked = Number(response.headers.get("Retry-After")) || 1;
+        const waitSeconds = Math.min(asked * 2 ** (attempt - 1), capSeconds);
+        const jitter = 1 + Math.random() * 0.25;
+        await new Promise((resolve) => setTimeout(resolve, waitSeconds * jitter * 1000));
+      }
+    }
+    ```
+  - **When the 503 keeps coming back.** After the last attempt, stop, keep the request so that you can send it later, and contact [support@rootkey.ai](mailto:support@rootkey.ai) quoting the `requestId` of the last answer. A `503` that lasts minutes is not a busy moment.
+  - **Uploads.** A `503` answer to an upload means ROOTKey refused it before anchoring anything, so sending it again is safe. A different case is an upload that got no answer at all because your connection was cut after you sent it: there you cannot know, so check the vault first, as [`creation_outcome_unknown`](#creation_outcome_unknown) describes.
 
 <span id="creation-outcome-unknown" className="error-alias" />
 
 ### `creation_outcome_unknown`
 - **Status:** 500
-- **Problem:** ROOTKey sent the file for anchoring but got no answer back, so it cannot tell whether the file was anchored. ROOTKey does not retry automatically: anchoring is not idempotent, and a repeat could anchor the same file twice.
-- **Solution:** Do not simply resend the same upload, and if your integration retries `500` responses automatically, exclude this `errorCode` from those retries. Check whether the file is already in the vault by [listing the vault's files](/api-reference/platform/endpoint/files/get-files) filtered by name (for a new version, [list the file's versions](/api-reference/platform/endpoint/files/get-file-versions)); if it is there, do not upload it again. <br/>A file that is not listed may still have been anchored, so before uploading it again, contact [support@rootkey.ai](mailto:support@rootkey.ai) quoting the `requestId` from the error response.
+- **Problem:** ROOTKey sent the file for anchoring but got no answer back, so it cannot tell whether the file was anchored. The `message` is always `We could not confirm whether the file was registered. Check the file list before uploading it again.` The request may have stopped half-way, or it may have been done and the answer lost. ROOTKey does not retry automatically: anchoring is not idempotent, and a repeat could anchor the same file twice. Unlike a `503`, this response carries no `Retry-After`: it is not a moment to wait out, it is a question to answer before you do anything else.
+- **Solution:** Do not simply resend the same upload, and if your integration retries `500` responses automatically, exclude this `errorCode` from those retries. Find out what happened first:
+  1. [List the vault's files](/api-reference/platform/endpoint/files/get-files) with `vaultAddress` set to the vault you uploaded to, `name` set to the file name you sent, and `startDate` set to the time just before you sent the request (for a new version, [list the file's versions](/api-reference/platform/endpoint/files/get-file-versions) instead).
+  2. Look at each file in the answer. It is your file when its `name` is the one you sent, its `createdAt` is after you sent the request, and its `hash` is the SHA-256 of your file (compute it yourself and compare). Its `status` is `PENDING` until the anchoring is confirmed and `REGISTERED` after.
+  3. **If your file is listed**, it was created: do not upload it again. Keep its `id` and wait for the `status` to become `REGISTERED`.
+  4. **If it is not listed**, wait a minute and list again, because a file that is still being recorded can appear late. If it is still not there after a few minutes, the upload did not happen and you can send it again.
+  5. If you cannot tell, or the file seems to appear twice, contact [support@rootkey.ai](mailto:support@rootkey.ai) quoting the `requestId` from the error response.
+
+  ```bash
+  curl "https://api.rootkey.ai/api-v1/platform/files?vaultAddress=0xYourVault&name=contract.pdf&startDate=2026-11-29T16:20:00Z" \
+    -H "x-api-key: $ROOTKEY_API_KEY"
+  ```
 
 <span id="internal-error" className="error-alias" />
 
 ### `internal_error`
-- **Status:** 500, or another `5xx` when a step that ROOTKey runs on your behalf, such as anchoring a file on the blockchain, fails with one
+- **Status:** 500, or another `5xx` (other than `502`, `503` and `504`, which are [`service_unavailable`](#service_unavailable)) when a step that ROOTKey runs on your behalf, such as anchoring a file on the blockchain, fails with one
 - **Problem:** ROOTKey could not complete the request and has no more specific code for the failure.
 - **Solution:** Retry later, and if it keeps failing, contact [support@rootkey.ai](mailto:support@rootkey.ai) quoting the `requestId`. An upload that failed with a `500` may still have been anchored, so before sending it again, check the vault as described under [`creation_outcome_unknown`](#creation_outcome_unknown). A `500` without an `errorCode` means the same as `internal_error`.
 
 <span id="request-rejected" className="error-alias" />
 
 ### `request_rejected`
-- **Status:** The `4xx` status of the step that refused the request, usually `400`
-- **Problem:** A step that ROOTKey runs on your behalf, such as anchoring a file on the blockchain, refused the request. The `message` is that step's explanation, for example `Expiration date is invalid` for an `expirationDate` that is not a date and time.
-- **Solution:** Correct what the `message` describes, then send the request again. If the `message` gives you nothing to correct, contact [support@rootkey.ai](mailto:support@rootkey.ai) quoting the `requestId`.
+- **Status:** The `4xx` status of the step that refused the request. **ROOTKey no longer answers this code.** It stays on this page for clients that still match on it.
+- **Problem:** Until November 2026, a step that ROOTKey runs on your behalf could refuse a request with this code, and the `message` was that step's explanation. It told you that something was refused but not what kind of problem it was, so ROOTKey replaced it with codes you can act on.
+- **Solution:** Handle the codes that replaced it: [`invalid_request_arguments`](#invalid_request_arguments) for a field that cannot be used, [`unauthorized_access`](#unauthorized_access) for `401`, [`invalid_permission`](#invalid_permission) for `403`, [`resource_not_found`](#resource_not_found) for `404`, [`payload_too_large`](#payload_too_large) for `413` and [`usage_limit_exceeded`](#usage_limit_exceeded) for `429`. Any other `4xx` answers `invalid_request_arguments`. Do not branch on `request_rejected` in new code.
 
 ## Personal access tokens and agents
 
