@@ -6,7 +6,7 @@ icon: database
 ---
 
 <Info>
-  **Preview.** The PostgreSQL connector is available as a preview. It was verified against a real PostgreSQL 16 server; see [What was verified](#what-was-verified-and-what-was-not) before relying on it for other versions, managed services or failover setups.
+  **Preview.** The PostgreSQL connector is available as a preview. It was verified against real PostgreSQL servers, versions 13 to 18; see [What was verified](#what-was-verified-and-what-was-not) before relying on it for managed services or cluster-managed failover.
 </Info>
 
 ## How It Works
@@ -92,7 +92,7 @@ The agent finds changes in one of two ways. You choose with a single setting, `C
 - The first run still reads and sends every row. That is bounded by the API, not by PostgreSQL: at 10 requests per second (1,000 rows per second), 100 million rows take about 28 hours.
 - The agent keeps one small entry per protected row on local disk: about **140 bytes per row, roughly 14 GB for 100 million rows**.
 - One failing table stops the cycle for all tables of that agent: the slot is a single stream with a single position.
-- Must connect to the primary, directly or through a pooler in session mode.
+- Must connect to the primary, directly or through PgBouncer in session mode.
 
 **Best for**
 
@@ -188,10 +188,10 @@ The valve applies to deletions *inferred* by a full scan: every cycle in `scan` 
 
 ## Prerequisites
 
-- PostgreSQL **13 or later** (verified on 16).
+- PostgreSQL **13 or later** (verified on 13, 14, 15, 16, 17 and 18).
 - A ROOTKey **table** to receive the records, and one connector per PostgreSQL table, created in the dashboard.
 - Network access from the agent to PostgreSQL and, outbound over HTTPS, to the ROOTKey API.
-- A direct connection, or a pooler in **session** mode. PgBouncer in transaction mode will not work reliably.
+- A direct connection, or PgBouncer in **session** mode. PgBouncer in transaction or statement mode is **not supported**; see [Limitations](#limitations).
 - Docker, or Node.js 22.13 or later to run the agent directly.
 - A persistent local disk for the agent's state (about 140 bytes per protected row). Prefer a local SSD over network storage.
 - A primary key on each table, or a set of `NOT NULL` columns that uniquely identifies a row.
@@ -238,8 +238,10 @@ The server setting, the publication and each table's identity are checked at the
     ```
 
     ```bash
-    chmod 600 secrets/*
+    chmod 644 secrets/*
     ```
+
+    The agent runs as an unprivileged user inside the container (uid 1000) and has to read these files, so they are `644`; the `secrets` directory stays `700`, which is what keeps other users of the host away from them. With `600` the agent stops with `EACCES: permission denied` unless your own uid happens to be 1000.
 
     Then list every file you created under `secrets:` in `docker-compose.example.yml`, in both places: the service's `secrets:` list and the top-level `secrets:` block. The example file ships with sample names (`key_public_orders`, `postgres_password`); a secret that is not listed there is not mounted, and the agent refuses to start because it cannot read the key.
 
@@ -338,6 +340,7 @@ The full reference is in the [repository README](https://github.com/ROOT-Key/roo
 - **Idempotent.** A row re-sent with the same content is a no-op in ROOTKey, and so is a delete of a key that is unknown or already deleted. Replaying a batch changes nothing.
 - **A rejected record does not block the table.** The agent isolates the record ROOTKey will not take, delivers the rest, and writes the rejected one to a dead-letter file.
 - **A lost slot is repaired, not ignored** (`logical`). If the slot is gone, was invalidated by `max_slot_wal_keep_size`, or was re-created by someone else, the agent logs `rootkey.postgres.replication_gap`, creates a fresh slot, reads every table again and resumes.
+- **A failover costs one full read, unless the slot survives it** (`logical`). The slot the agent creates exists on the primary only: after a promotion the agent reports `rootkey.postgres.replication_gap`, creates a new slot on the new primary and reads every table again. Nothing is lost; rows are compared and only differences are sent. On PostgreSQL 17 or later you can avoid the full read by creating the slot yourself, before the agent's first run, as a failover slot (`SELECT pg_create_logical_replication_slot('rootkey_connector', 'pgoutput', false, false, true);`) with slot synchronisation configured on the standby. In every case the standby must run with `wal_level = logical`.
 - **The slot only moves after ROOTKey accepted the records.** A failure between delivery and confirmation re-reads the same WAL and sends nothing twice.
 - **A fresh connection per cycle.** Database restarts and firewall idle timeouts need no handling.
 
@@ -346,6 +349,7 @@ The full reference is in the [repository README](https://github.com/ROOT-Key/roo
 ## Limitations
 
 - **Intermediate versions can be skipped.** If a row changes three times between two cycles, ROOTKey receives the last state only, in both modes. A row inserted and deleted between two cycles is never sent. Lower `POLL_INTERVAL_SECONDS` for finer granularity.
+- **No transaction-mode pooling.** The agent pins its session settings after connecting, and PgBouncer in transaction (or statement) mode hands each statement to whichever server connection is free without carrying all of them over. Records are then sent with the wrong rendering: in our test the agent sent about twice the versions a directly connected agent sent, the same rows flipping between two renderings. A short trial may not show it. Use a direct connection or session mode.
 - **Tables only.** Views, materialized views and foreign tables are refused. Unlogged tables work in `scan` mode only.
 - **Partitioned tables** are protected as one table, under the name of the partitioned table.
 - **One database per agent, one agent per state directory.**
@@ -368,7 +372,7 @@ The agent sends a column only if it can render its value as text in a form that 
 | Types from extensions or user-defined base types (PostGIS `geometry`, `vector`, …), other than `citext`, `ltree`, `hstore` | The output format belongs to the extension and may change between its versions. |
 | `regclass` and other `reg*` types, `xid`, `tid`, `aclitem` | Internal identifiers whose rendering depends on the session or the database. |
 | Arrays of `money`, ranges of user-defined types | Rendered with the server's locale or by code outside PostgreSQL's core. |
-| Any column whose name is reserved by ROOTKey: it starts with `__`, contains `constructor`, or is `prototype`, `eval`, `Function`, `setTimeout` or `setInterval` | A record cannot carry a field with such a name; the API refuses it. The agent leaves the column out so that the rest of the row is still protected. |
+| Any column whose name is reserved by ROOTKey: it starts with `__`, contains `constructor`, or is exactly `prototype`, `eval`, `Function`, `setTimeout` or `setInterval` (case-sensitive) | A record cannot carry a field with such a name; the API refuses it. The agent leaves the column out so that the rest of the row is still protected, and logs `rootkey.postgres.column_skipped` with `reason=reserved_name`. |
 
 If the content of such a column must be protected, expose it in a supported type — for a geometry, for example, a generated column holding `ST_AsEWKT(geom)`.
 
@@ -390,22 +394,24 @@ The agent logs to stdout/stderr. Use these **stable log markers** for alerting:
 | `rootkey.postgres.replication_gap` | The slot is gone, invalidated, or not where the agent left it. Tables are being read again. | Any occurrence — check `max_slot_wal_keep_size`. |
 | `rootkey.postgres.table_truncated` | A `TRUNCATE` of a protected table was read from the WAL. | Review. |
 | `rootkey.postgres.schema_changed` | `logical`: the columns or key of a table changed. The table is being read again. | Review if unexpected. |
-| `rootkey.postgres.column_skipped` | A column has an unsupported type and is not protected. | Review once. |
+| `rootkey.postgres.column_skipped` | A column is not sent and not protected: unsupported type, or a reserved name. | Review once. |
 
 ---
 
 ## What Was Verified, and What Was Not
 
-**Verified against a real PostgreSQL 16 server**, in both modes unless noted: the initial load (including a partitioned table, composite keys and mixed-case names); inserts, updates and deletes; primary-key updates; updates that leave a large TOASTed column untouched; `TRUNCATE` with the safety valve; an agent restart and an API outage mid-cycle without duplicates or losses; TLS with certificate verification. In `logical` mode also: concurrent writers during the initial load; 12,000 transactions in one cycle; one transaction of 150,000 changes; a slot dropped, re-created by someone else, or invalidated by `max_slot_wal_keep_size`; and every missing-prerequisite refusal.
+**Verified against real PostgreSQL servers** — everything below on 16, and the core flow of both modes on 13, 14, 15, 17 and 18 as well — in both modes unless noted: the initial load (including a partitioned table, composite keys and mixed-case names); inserts, updates and deletes; primary-key updates; updates that leave a large TOASTed column untouched; `TRUNCATE` with the safety valve; an agent restart and an API outage mid-cycle without duplicates or losses; TLS with certificate verification; reserved column names; and the example Docker Compose deployment as shipped. In `logical` mode also: concurrent writers during the initial load; 12,000 transactions in one cycle; one transaction of 150,000 changes; a slot dropped, re-created by someone else, or invalidated by `max_slot_wal_keep_size`; and every missing-prerequisite refusal.
+
+Also verified: `scan` mode against a hot standby; a failover with the standby promoted while the agent was running (gap and full read on 16; no gap with a synchronised failover slot on 17); synchronous replication with a stalled standby (the cycle fails, nothing is sent, and the rows are delivered once when the standby resumes); PgBouncer 1.26 in session mode; and `citext`, `ltree` and `hstore` columns.
 
 **Not verified — test these in your own environment first:**
 
-- PostgreSQL versions other than 16, and managed services (Amazon RDS / Aurora, Cloud SQL, Azure). The notes for managed services come from their documentation, not from a test.
-- `scan` mode against a hot standby.
-- Failover. After a failover the slot normally does not exist on the new primary; the agent then reports a gap and reads the tables again. This was not staged.
-- A stalled synchronous standby.
-- Connection poolers.
-- The extension types `citext`, `ltree` and `hstore`.
+- Managed services (Amazon RDS / Aurora, Cloud SQL, Azure). The notes for them come from their documentation, not from a test.
+- Failover run by a cluster manager (Patroni, repmgr, pg_auto_failover): failover was staged by hand on one streaming standby.
+- Poolers other than PgBouncer (Pgpool-II, Odyssey, RDS Proxy, Supavisor): use a direct connection unless you have tested yours.
+- Extensions other than `citext`, `ltree` and `hstore`.
+- Docker hosts other than Linux with the default setup (Docker Desktop, rootless Docker, Podman, SELinux-enforcing hosts): ownership of the mounted secret files behaves differently there.
+- The real ROOTKey API over a real network: every run used a stand-in endpoint that enforces the documented contract.
 
 If any of this matters for a table, run a periodic full comparison as a safety net in `logical` mode too (for example `FULL_SCAN_INTERVAL_MINUTES=10080` for weekly).
 
