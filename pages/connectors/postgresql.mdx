@@ -240,6 +240,12 @@ The server setting, the publication and each table's identity are checked at the
     ```bash
     chmod 600 secrets/*
     ```
+
+    Then list every file you created under `secrets:` in `docker-compose.example.yml`, in both places: the service's `secrets:` list and the top-level `secrets:` block. The example file ships with sample names (`key_public_orders`, `postgres_password`); a secret that is not listed there is not mounted, and the agent refuses to start because it cannot read the key.
+
+    <Tip>
+      If you created the connector in the dashboard, its **Deploy** step gives you these commands ready to copy. They ask for the key at a prompt instead of taking it on the command line, so it stays out of your shell history, and they name the key file after the table plus the end of the connector's id (for example `key_public_orders_1a2b3c4d`). Use that file name in the compose file and in the `.env` lines the same step shows.
+    </Tip>
   </Step>
 
   <Step title="Configure the agent">
@@ -281,7 +287,7 @@ The server setting, the publication and each table's identity are checked at the
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `POSTGRES_HOST` | Yes | — | Host name of the server (`logical` mode: the primary). |
-| `POSTGRES_PORT` | No | `5432` | |
+| `POSTGRES_PORT` | No | `5432` | Port of the server. |
 | `POSTGRES_DATABASE` | Yes | — | The database that holds the tables. One agent serves one database. |
 | `POSTGRES_USER` | Yes | — | The connector's database role. |
 | `POSTGRES_PASSWORD` / `POSTGRES_PASSWORD_FILE` | Yes | — | Its password, or the path of a file containing it. |

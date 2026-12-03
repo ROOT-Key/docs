@@ -207,6 +207,12 @@ For `logminer` mode, additionally:
     ```bash
     chmod 600 secrets/*
     ```
+
+    Then list every file you created under `secrets:` in `docker-compose.example.yml`, in both places: the service's `secrets:` list and the top-level `secrets:` block. The example file ships with sample names (`key_hr_employees`, `oracle_password`); a secret that is not listed there is not mounted, and the agent refuses to start because it cannot read the key.
+
+    <Tip>
+      If you created the connector in the dashboard, its **Deploy** step gives you these commands ready to copy. They ask for the key at a prompt instead of taking it on the command line, so it stays out of your shell history, and they name the key file after the table plus the end of the connector's id (for example `key_hr_employees_1a2b3c4d`). Use that file name in the compose file and in the `.env` lines the same step shows.
+    </Tip>
   </Step>
 
   <Step title="Configure the agent">
