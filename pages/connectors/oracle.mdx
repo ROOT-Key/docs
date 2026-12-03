@@ -80,13 +80,13 @@ The agent finds changes in one of two ways. You choose with a single setting, `C
 - Requires `ARCHIVELOG` mode and minimal supplemental logging (most production databases already have both, for Data Guard or GoldenGate).
 - Requires the `LOGMINING` privilege. That user can read the redo of the **whole database** — every table, in a multitenant database every PDB — not only the protected tables. See [Security and blast radius](#security-and-blast-radius).
 - LogMiner runs inside the database and uses its CPU and memory while a window is read.
-- The first run still reads and sends every row. That is bounded by the API, not by Oracle: at 10 requests per second (1,000 rows per second), 100 million rows take about 28 hours.
+- The first run still reads and sends every row, and this mode does not make that faster. The initial load is bounded by the ROOTKey API, which stores records one at a time, not by Oracle. In our test environment one agent delivered 50–90 rows per second: roughly 3–6 hours for a table of 1 million rows, and weeks for 100 million. This is a figure measured in a test, not a guarantee for production. Plan the initial load of a very large table with your account team before starting. After the initial load only changed rows are sent.
 - The agent keeps one small entry per protected row on local disk: about **150 bytes per row, roughly 15 GB for 100 million rows**.
 - A transaction left open for hours holds the read position back; every cycle re-reads the redo since its start (nothing is sent twice).
 
 **Best for**
 
-- Ledgers, transactions, movements, audit tables: tens or hundreds of millions of rows.
+- Ledgers, transactions, movements, audit tables: large tables that are cheap to follow in this mode once loaded. It does not shorten the first load; see the limit above.
 - Any table where a delete must be reflected promptly.
 - Databases that already run in `ARCHIVELOG` with supplemental logging.
 
@@ -324,7 +324,7 @@ The full reference is in the [repository README](https://github.com/ROOT-Key/roo
 - **A schema change re-versions the table.** Adding or dropping a column changes every row, so every row is sent once more as a new version.
 - **Do not change the key of a protected table.** ROOTKey identifies a record by its key; changing `keyColumns` would make every row a new record.
 - **One agent per state directory.**
-- **Usage.** Every stored version counts towards your plan's records quota, and every request towards its API quota. Plan a large initial load with your account team.
+- **Usage and initial load.** Every stored version counts towards your plan's records quota, and every request towards its API quota. The initial load of a large table takes long (50–90 rows per second per agent in our test environment), so plan it with your account team before starting.
 
 ### Columns that are not sent
 

@@ -89,14 +89,14 @@ The agent finds changes in one of two ways. You choose with a single setting, `C
 - **A replication slot retains WAL.** While the agent is stopped or cannot reach ROOTKey, PostgreSQL keeps every WAL segment the agent has not confirmed — without limit by default, until the disk is full. Set `max_slot_wal_keep_size`; see [Security and blast radius](#security-and-blast-radius).
 - Requires `wal_level = logical` — a restart if it is not already set — and the `REPLICATION` attribute.
 - Decoding runs in the database and covers the WAL of the **whole database**, not only the protected tables. A database that writes heavily elsewhere costs decoding time even when nothing protected changed.
-- The first run still reads and sends every row. That is bounded by the API, not by PostgreSQL: at 10 requests per second (1,000 rows per second), 100 million rows take about 28 hours.
+- The first run still reads and sends every row, and this mode does not make that faster. The initial load is bounded by the ROOTKey API, which stores records one at a time, not by PostgreSQL. In our test environment one agent delivered 50–90 rows per second: roughly 3–6 hours for a table of 1 million rows, and weeks for 100 million. This is a figure measured in a test, not a guarantee for production. Plan the initial load of a very large table with your account team before starting. After the initial load only changed rows are sent.
 - The agent keeps one small entry per protected row on local disk: about **140 bytes per row, roughly 14 GB for 100 million rows**.
 - One failing table stops the cycle for all tables of that agent: the slot is a single stream with a single position.
 - Must connect to the primary, directly or through PgBouncer in session mode.
 
 **Best for**
 
-- Orders, ledgers, events, audit tables: tens or hundreds of millions of rows.
+- Orders, ledgers, events, audit tables: large tables that are cheap to follow in this mode once loaded. It does not shorten the first load; see the limit above.
 - Any table where a change must be reflected within seconds.
 - Databases that already run with `wal_level = logical`.
 
@@ -360,7 +360,7 @@ The full reference is in the [repository README](https://github.com/ROOT-Key/roo
 - **Limit of a request.** The API refuses a request larger than 5 MB (`413`), whatever the number of records in it. The agent keeps its requests below that and splits a batch by itself, so there is nothing to configure; with very wide rows, expect fewer than 100 records per request.
 - **A schema change re-versions the table.** Adding, dropping, renaming or retyping a column changes every row, so every row is sent once more as a new version.
 - **Do not change the key of a protected table.** ROOTKey identifies a record by its key; changing `keyColumns` would make every row a new record.
-- **Usage.** Every stored version counts towards your plan's records quota, and every request towards its API quota. Plan a large initial load with your account team.
+- **Usage and initial load.** Every stored version counts towards your plan's records quota, and every request towards its API quota. The initial load of a large table takes long (50–90 rows per second per agent in our test environment), so plan it with your account team before starting.
 
 ### Columns that are not sent
 
