@@ -11,7 +11,7 @@ icon: database
 
 ## How It Works
 
-The PostgreSQL connector protects **table rows**, not files. A small agent (a single container) runs **inside your network**, reads the tables you choose, and sends every new or changed row to ROOTKey as a **versioned record**. When a row is deleted in PostgreSQL, its record is **marked deleted** in ROOTKey — it is not removed: the record and its whole version history stay, and it can be restored.
+The PostgreSQL connector protects **table rows**, not files. A small agent (a single container) runs **inside your network**, reads the tables you choose, and sends every new or changed row to ROOTKey as a **versioned record**. When a row is deleted in PostgreSQL, its record is **marked deleted** in ROOTKey — it is not removed at once: the record and its whole version history stay and it can be restored, until ROOTKey purges it permanently 3 years after the delete.
 
 ```
 PostgreSQL                   ROOTKey agent (your network)             ROOTKey API
@@ -89,7 +89,7 @@ The agent finds changes in one of two ways. You choose with a single setting, `C
 - **A replication slot retains WAL.** While the agent is stopped or cannot reach ROOTKey, PostgreSQL keeps every WAL segment the agent has not confirmed — without limit by default, until the disk is full. Set `max_slot_wal_keep_size`; see [Security and blast radius](#security-and-blast-radius).
 - Requires `wal_level = logical` — a restart if it is not already set — and the `REPLICATION` attribute.
 - Decoding runs in the database and covers the WAL of the **whole database**, not only the protected tables. A database that writes heavily elsewhere costs decoding time even when nothing protected changed.
-- The first run still reads and sends every row, and this mode does not make that faster. The initial load is bounded by the ROOTKey API, which stores records one at a time, not by PostgreSQL. In our test environment one agent delivered 50–90 rows per second: roughly 3–6 hours for a table of 1 million rows, and weeks for 100 million. This is a figure measured in a test, not a guarantee for production. Plan the initial load of a very large table with your account team before starting. After the initial load only changed rows are sent.
+- The first run still reads and sends every row, and this mode does not make that faster. The initial load is bounded by the ROOTKey API, not by PostgreSQL. ROOTKey stores each request of up to 100 records in a single database transaction. In a local test of the API alone (one stream of 100-record requests against a local PostgreSQL 16, with no agent and no network in between) it stored about 1,100–1,200 new or changed rows per second. At that rate the API alone needs about 15 minutes per million rows and about a day per 100 million rows. This is a measurement on one test machine, not a guarantee for production: real throughput depends on your hardware, your network and the width of your rows, and the time the agent needs to read the rows and the round trip to ROOTKey come on top. We have not yet measured a complete initial load through an agent with this version of the API; the previous figure, measured end to end when ROOTKey stored records one at a time, was 50–90 rows per second per agent. Plan the initial load of a very large table with your account team before starting. After the initial load only changed rows are sent.
 - The agent keeps one small entry per protected row on local disk: about **140 bytes per row, roughly 14 GB for 100 million rows**.
 - One failing table stops the cycle for all tables of that agent: the slot is a single stream with a single position.
 - Must connect to the primary, directly or through PgBouncer in session mode.
@@ -170,7 +170,7 @@ The agent **never writes to your tables** in either mode. What differs is what t
 
 ## Deletes
 
-A delete is sent as its own operation and ROOTKey **marks the record deleted**. The record and its history remain and can be restored. If the same key is inserted again later, it becomes a new live record next to the deleted one.
+A delete is sent as its own operation and ROOTKey **marks the record deleted**. The record and its history remain and can be restored; ROOTKey purges a deleted record permanently 3 years after the delete. If the same key is inserted again later, it becomes a new live record next to the deleted one.
 
 - In `scan` mode, every row read is stamped; the rows ROOTKey holds that were not stamped by a completed pass are gone, and a delete is sent for each. A pass that fails half-way never produces a delete.
 - In `logical` mode, each `DELETE` is read from the WAL and sent within one poll interval.
@@ -338,7 +338,8 @@ The full reference is in the [repository README](https://github.com/ROOT-Key/roo
 
 - **At-least-once, no gaps.** If anything fails — database unreachable, API down, agent killed mid-cycle — nothing is confirmed and the next cycle starts from the same place.
 - **Idempotent.** A row re-sent with the same content is a no-op in ROOTKey, and so is a delete of a key that is unknown or already deleted. Replaying a batch changes nothing.
-- **A rejected record does not block the table.** The agent isolates the record ROOTKey will not take, delivers the rest, and writes the rejected one to a dead-letter file.
+- **A request is all-or-nothing.** ROOTKey applies the records of a request in one transaction. If it refuses the request (`400` for an invalid record, naming its position in the request; `429` quota; `410` table deleted or paused; `503` lock wait), nothing of that request is stored, and the same request can be sent again as it is. Each record still gets its own version and its own audit entries.
+- **A rejected record does not block the table.** The agent splits a refused batch in half, again and again, to isolate the record ROOTKey will not take, delivers the rest, and writes the rejected one to a dead-letter file.
 - **A lost slot is repaired, not ignored** (`logical`). If the slot is gone, was invalidated by `max_slot_wal_keep_size`, or was re-created by someone else, the agent logs `rootkey.postgres.replication_gap`, creates a fresh slot, reads every table again and resumes.
 - **A failover costs one full read, unless the slot survives it** (`logical`). The slot the agent creates exists on the primary only: after a promotion the agent reports `rootkey.postgres.replication_gap`, creates a new slot on the new primary and reads every table again. Nothing is lost; rows are compared and only differences are sent. On PostgreSQL 17 or later you can avoid the full read by creating the slot yourself, before the agent's first run, as a failover slot (`SELECT pg_create_logical_replication_slot('rootkey_connector', 'pgoutput', false, false, true);`) with slot synchronisation configured on the standby. In every case the standby must run with `wal_level = logical`.
 - **The slot only moves after ROOTKey accepted the records.** A failure between delivery and confirmation re-reads the same WAL and sends nothing twice.
@@ -360,7 +361,7 @@ The full reference is in the [repository README](https://github.com/ROOT-Key/roo
 - **Limit of a request.** The API refuses a request larger than 5 MB (`413`), whatever the number of records in it. The agent keeps its requests below that and splits a batch by itself, so there is nothing to configure; with very wide rows, expect fewer than 100 records per request.
 - **A schema change re-versions the table.** Adding, dropping, renaming or retyping a column changes every row, so every row is sent once more as a new version.
 - **Do not change the key of a protected table.** ROOTKey identifies a record by its key; changing `keyColumns` would make every row a new record.
-- **Usage and initial load.** Every stored version counts towards your plan's records quota, and every request towards its API quota. The initial load of a large table takes long (50–90 rows per second per agent in our test environment), so plan it with your account team before starting.
+- **Usage and initial load.** Every stored version counts towards your plan's records quota, and every request towards its API quota. The initial load of a large table can take many hours or days, depending on your hardware and network (see the estimate and its limits under Capture modes above), so plan it with your account team before starting.
 
 ### Columns that are not sent
 
