@@ -304,6 +304,7 @@ The full reference is in the [repository README](https://github.com/ROOT-Key/roo
   - at most **100 columns** (list the ones to leave out in `excludeColumns`);
   - at most **65,536 bytes in any single value** — a `CLOB` above 64 KB, or a `BLOB` above about 48 KB;
   - at most **1 MB** for the whole record.
+- **Limit of a request.** The API refuses a request larger than 5 MB (`413`), whatever the number of records in it. The agent keeps its requests below that and splits a batch by itself, so there is nothing to configure; with very wide rows, expect fewer than 100 records per request.
 - **A schema change re-versions the table.** Adding or dropping a column changes every row, so every row is sent once more as a new version.
 - **Do not change the key of a protected table.** ROOTKey identifies a record by its key; changing `keyColumns` would make every row a new record.
 - **One agent per state directory.**
@@ -318,8 +319,9 @@ The agent sends a column only if it can render its value as text in a form that 
 | `LONG`, `LONG RAW` | Legacy types that Oracle does not allow in SQL expressions. |
 | `BFILE` | A pointer to a file on the database server's disk; the content is not in the database. |
 | `XMLTYPE`, `JSON`, object types, collections (`VARRAY`, nested tables), `SDO_GEOMETRY` | No single canonical text form: the same value can be serialised in several ways. |
+| Any column whose name is reserved by ROOTKey: it starts with `__`, contains `constructor`, or is `prototype`, `eval`, `Function`, `setTimeout` or `setInterval` | A record cannot carry a field with such a name; the API refuses it. The agent leaves the column out so that the rest of the row is still protected. |
 
-If the content of such a column must be protected, it has to exist in a supported type (for XML or JSON documents, a `CLOB`). Columns whose name starts with `__` or contains `constructor` are dropped by the ROOTKey API (reserved names).
+If the content of such a column must be protected, it has to exist in a supported type (for XML or JSON documents, a `CLOB`).
 
 ---
 

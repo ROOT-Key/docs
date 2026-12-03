@@ -353,6 +353,7 @@ The full reference is in the [repository README](https://github.com/ROOT-Key/roo
   - at most **100 columns** (list the ones to leave out in `excludeColumns`);
   - at most **65,536 bytes in any single value** — a `text` or `jsonb` value above 64 KB, or a `bytea` above about 32 KB;
   - at most **1 MB** for the whole record.
+- **Limit of a request.** The API refuses a request larger than 5 MB (`413`), whatever the number of records in it. The agent keeps its requests below that and splits a batch by itself, so there is nothing to configure; with very wide rows, expect fewer than 100 records per request.
 - **A schema change re-versions the table.** Adding, dropping, renaming or retyping a column changes every row, so every row is sent once more as a new version.
 - **Do not change the key of a protected table.** ROOTKey identifies a record by its key; changing `keyColumns` would make every row a new record.
 - **Usage.** Every stored version counts towards your plan's records quota, and every request towards its API quota. Plan a large initial load with your account team.
@@ -367,8 +368,9 @@ The agent sends a column only if it can render its value as text in a form that 
 | Types from extensions or user-defined base types (PostGIS `geometry`, `vector`, …), other than `citext`, `ltree`, `hstore` | The output format belongs to the extension and may change between its versions. |
 | `regclass` and other `reg*` types, `xid`, `tid`, `aclitem` | Internal identifiers whose rendering depends on the session or the database. |
 | Arrays of `money`, ranges of user-defined types | Rendered with the server's locale or by code outside PostgreSQL's core. |
+| Any column whose name is reserved by ROOTKey: it starts with `__`, contains `constructor`, or is `prototype`, `eval`, `Function`, `setTimeout` or `setInterval` | A record cannot carry a field with such a name; the API refuses it. The agent leaves the column out so that the rest of the row is still protected. |
 
-If the content of such a column must be protected, expose it in a supported type — for a geometry, for example, a generated column holding `ST_AsEWKT(geom)`. Columns whose name starts with `__` or contains `constructor` are dropped by the ROOTKey API (reserved names).
+If the content of such a column must be protected, expose it in a supported type — for a geometry, for example, a generated column holding `ST_AsEWKT(geom)`.
 
 `jsonb`, `json`, arrays, enums, ranges, `uuid`, `bytea`, network and date/time types **are** sent. Values are rendered inside the database with pinned session settings (UTC, ISO dates), so a record does not depend on the server's locale or time zone.
 
