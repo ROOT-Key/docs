@@ -6,7 +6,7 @@ icon: database
 ---
 
 <Info>
-  **Preview.** The Oracle connector is available as a preview. It was verified against a real Oracle database (XE 18c, multitenant); see [What was verified](#what-was-verified-and-what-was-not) before relying on it for Oracle 19c RAC or Data Guard.
+  **Preview.** The Oracle connector is available as a preview. It was verified against real multitenant Oracle databases (21c Express Edition and 23ai/26ai Free); see [What was verified](#what-was-verified-and-what-was-not) before relying on it for Oracle 19c, RAC or Data Guard.
 </Info>
 
 ## How It Works
@@ -120,11 +120,24 @@ The agent **never writes to your database** in either mode. What differs is how 
 ### Controls for `logminer` mode
 
 - **Minimum grants, no write access.** The mining user gets `CREATE SESSION`, `LOGMINING`, `EXECUTE` on `DBMS_LOGMNR` and `SELECT` on six `V$` views. It gets no table privilege at all. The exact script is in the repository ([`sql/create-logminer-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/main/oracle/sql/create-logminer-user.sql)).
-- **Audit it.** Create a Unified Auditing policy on that user so that every session and every LogMiner call is recorded. You can then show what was read and when.
-- **Cap its resources.** Put the user in a profile that limits its sessions, and in a Resource Manager consumer group with a CPU limit, so that mining never competes with your workload.
+- **Audit it.** Put the mining user under a Unified Auditing policy, so that every session and every LogMiner call is recorded and you can show what was read and when:
+
+  ```sql
+  CREATE AUDIT POLICY rootkey_miner_audit
+    ACTIONS LOGON, LOGOFF, EXECUTE ON SYS.DBMS_LOGMNR, SELECT ON SYS.V_$LOGMNR_CONTENTS;
+  AUDIT POLICY rootkey_miner_audit BY c##rootkey_miner;
+  ```
+- **Limit its sessions.** Give the mining user a profile that caps its sessions and idle time:
+
+  ```sql
+  CREATE PROFILE c##rootkey_miner_profile LIMIT SESSIONS_PER_USER 2 IDLE_TIME 30 CONTAINER = ALL;
+  ALTER USER c##rootkey_miner PROFILE c##rootkey_miner_profile CONTAINER = ALL;
+  ```
+
+- **Resource Manager does not apply to the mining user in a multitenant database.** Its session lives in `CDB$ROOT`, where a consumer group cannot be created (`ORA-65046`). Use Resource Manager for the row-reading user inside the PDB, or in a non-multitenant database; it is not available on Express Edition.
 - **Restrict where it logs in from** to the host that runs the agent.
 - **Identify it.** The agent's sessions carry `MODULE = 'rootkey-oracle-connector'` in `V$SESSION`.
-- In a multitenant database the script grants `CONTAINER_DATA = ALL`. Narrowing it to the PDBs you protect may reduce what the user sees; we have not verified that it restricts LogMiner output, so test it before relying on it.
+- **`CONTAINER_DATA` does not narrow it.** In a multitenant database the mining user can read the redo of **every PDB**. We tested narrowing `CONTAINER_DATA` to one PDB: views such as `GV$TRANSACTION` then show only that PDB, but `V$LOGMNR_CONTENTS` still returned the changes of another PDB. What limits this user is therefore not a grant but the controls on this page: auditing, the session profile, where it may log in from, and the agent's closed egress.
 
 ### Controls that apply to both modes
 
@@ -160,7 +173,7 @@ The valve applies to deletions *inferred* by a full scan. Individual `DELETE` st
 
 ## Prerequisites
 
-- Oracle Database **19c** (single instance or a PDB of a multitenant database). `rowscn` mode only uses features available since 12.1.0.2.
+- Oracle Database **19c or later** (single instance or a PDB of a multitenant database). Verified on 21c XE and 23ai Free; see [What was verified](#what-was-verified-and-what-was-not). `rowscn` mode only uses features available since 12.1.0.2.
 - A ROOTKey **table** to receive the records, and one connector per Oracle table, created in the dashboard.
 - Network access from the agent to the database listener and, outbound over HTTPS, to the ROOTKey API.
 - Docker, or Node.js 22.13 or later to run the agent directly.
@@ -171,6 +184,7 @@ For `logminer` mode, additionally:
 
 - `ARCHIVELOG` mode.
 - Minimal supplemental logging, database-wide. This is **not optional**: without it Oracle writes some transactions to the redo log in a form LogMiner does not return, and their changes would be missed silently. The agent checks both at startup and refuses to start if either is missing.
+- For every protected table with a `CLOB`, `NCLOB` or `BLOB` column: `ALTER TABLE … ADD SUPPLEMENTAL LOG DATA (PRIMARY KEY) COLUMNS`. Without it nothing is lost, but each change to a large LOB makes the agent read the whole table again (`rootkey.oracle.logminer_resync`).
 - Archived logs kept on disk for longer than the agent may be stopped.
 - A user allowed to run LogMiner. In a multitenant database this is a common user in `CDB$ROOT`.
 
@@ -205,8 +219,10 @@ For `logminer` mode, additionally:
     ```
 
     ```bash
-    chmod 600 secrets/*
+    chmod 644 secrets/*
     ```
+
+    The agent runs as an unprivileged user inside the container (uid 1000) and has to read these files, so they are `644`; the `secrets` directory stays `700`, which is what keeps other users of the host away from them. With `600` the agent stops with `EACCES: permission denied` unless your own uid happens to be 1000.
 
     Then list every file you created under `secrets:` in `docker-compose.example.yml`, in both places: the service's `secrets:` list and the top-level `secrets:` block. The example file ships with sample names (`key_hr_employees`, `oracle_password`); a secret that is not listed there is not mounted, and the agent refuses to start because it cannot read the key.
 
@@ -319,7 +335,7 @@ The agent sends a column only if it can render its value as text in a form that 
 | `LONG`, `LONG RAW` | Legacy types that Oracle does not allow in SQL expressions. |
 | `BFILE` | A pointer to a file on the database server's disk; the content is not in the database. |
 | `XMLTYPE`, `JSON`, object types, collections (`VARRAY`, nested tables), `SDO_GEOMETRY` | No single canonical text form: the same value can be serialised in several ways. |
-| Any column whose name is reserved by ROOTKey: it starts with `__`, contains `constructor`, or is `prototype`, `eval`, `Function`, `setTimeout` or `setInterval` | A record cannot carry a field with such a name; the API refuses it. The agent leaves the column out so that the rest of the row is still protected. |
+| Any column whose name is reserved by ROOTKey: it starts with `__`, contains `constructor`, or is exactly `prototype`, `eval`, `Function`, `setTimeout` or `setInterval` | A record cannot carry a field with such a name; the API refuses it. The agent leaves the column out so that the rest of the row is still protected, and logs `rootkey.oracle.column_skipped` with `reason=reserved_name`. The match is case-sensitive: an ordinary upper-case Oracle name such as `CONSTRUCTOR_NAME` is sent; a quoted lower-case `"constructor_name"` or `"__x"` is not. |
 
 If the content of such a column must be protected, it has to exist in a supported type (for XML or JSON documents, a `CLOB`).
 
@@ -337,19 +353,19 @@ The agent logs to stdout/stderr. Use these **stable log markers** for alerting:
 | `rootkey.record.dead_letter` | A record was rejected for good or exceeds the size limits. | Any occurrence. |
 | `rootkey.oracle.mass_delete_suspected` | A full scan found more than `MAX_DELETE_PERCENT` of a table missing. **No delete was sent.** | Any occurrence → a person decides. |
 | `rootkey.oracle.logminer_gap` | The redo log no longer covers the position to resume from. Tables are being read again. | Any occurrence — check archived-log retention. |
-| `rootkey.oracle.column_skipped` | A column has an unsupported type and is not protected. | Review once. |
+| `rootkey.oracle.logminer_resync` | DDL, or a change the log could not describe, on one table. That table is being read again in full. | Review if frequent. If the reason mentions a LOB, add primary-key supplemental logging to the table. |
+| `rootkey.oracle.column_skipped` | A column is not sent and not protected: unsupported type, or a reserved name. | Review once. |
 
 ---
 
 ## What Was Verified, and What Was Not
 
-**Verified against a real multitenant Oracle database** (XE 18c): the initial load; inserts, updates and deletes with single and composite keys; a delete followed by a re-insert of the same key; transactions open across several cycles; rollbacks; an agent failure in the middle of a cycle; archived logs removed while the agent was down; `TRUNCATE` and `ALTER TABLE … MOVE`; and, in `rowscn` mode, delete detection and the mass-delete safety valve.
+**Verified against real multitenant Oracle databases** — Oracle Database 21c Express Edition and Oracle Database 23ai Free (it reports itself as 26ai Free, 23.26.4) — in both capture modes: the initial load; inserts, updates and deletes with single and composite keys; an `UPDATE` that changes a primary-key value; LOB columns; a delete followed by a re-insert of the same key; transactions open across several cycles; rollbacks; an API outage in the middle of a cycle; archived logs removed while the agent was down; `TRUNCATE` and `ALTER TABLE … MOVE`; delete detection and the mass-delete safety valve in `rowscn` mode; a table with reserved column names; the example Docker Compose deployment (21c XE); and the mining user under the audit policy and profile shown above (23ai Free).
 
 **Not verified — test these in your own environment first:**
 
-- Oracle 19c itself, RAC, Data Guard standbys and ASM.
-- An `UPDATE` that changes a primary-key value in `logminer` mode (covered by unit tests only).
-- Running LogMiner on a physical standby instead of the primary.
+- Oracle 19c itself, RAC, ASM, and Data Guard (including running LogMiner on a standby instead of the primary). No 19c environment was available to us; 21c XE and 23ai Free are not 19c.
+- A non-multitenant database: every test database was a CDB.
 
 If any of this matters for a table, run a periodic full scan as a safety net in `logminer` mode too (for example `FULL_SCAN_INTERVAL_MINUTES=10080` for weekly).
 
