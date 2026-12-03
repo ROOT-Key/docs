@@ -239,12 +239,6 @@
             ]
           },
           {
-            "group": "Status",
-            "pages": [
-              "api-reference/status"
-            ]
-          },
-          {
             "group": "Personal access tokens",
             "pages": [
               "api-reference/platform/endpoint/identity/get-me",
@@ -347,6 +341,10 @@
     {
       "source": "/pages/webhooks",
       "destination": "/pages/anchoring-status"
+    },
+    {
+      "source": "/api-reference/status",
+      "destination": "/api-reference/overview"
     }
   ],
   "logo": {
