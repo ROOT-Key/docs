@@ -64,6 +64,8 @@
               "pages/connectors/sharepoint",
               "pages/connectors/onedrive",
               "pages/connectors/r2",
+              "pages/connectors/oracle",
+              "pages/connectors/postgresql",
               "pages/connectors/rules"
             ]
           },
