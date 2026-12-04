@@ -2523,7 +2523,7 @@
       },
       "post": {
         "summary": "Create record",
-        "description": "Creates a structured, integrity-hashed record inside a **table**.\n\n**This endpoint also creates versions.** ROOTKey groups a record's versions by the table's **primary key** — the schema's key column, which (until one is explicitly designated) is the **first field**, by convention an `id`.\n\n- If **no record with that key value exists yet**, the payload is stored as a new **root** record.\n- If a **record with the same key value already exists**, the payload is stored as a **new version** of that entity (a database-style update). The version's `parentId` is set to the existing root automatically — you do not send it.\n\nSo to update an entity, simply `POST` the same primary key again — there is **no separate version-creation endpoint**; versioning is a built-in behaviour of this route.\n\nVersioning only applies when the table has a schema **and** the payload is a keyed object with a non-empty key value; otherwise the record is stored as a standalone root.\n\n**Response:** returns only `{ chainId }`. The new record's `id` is **not** returned here — read it from `GET /platform/records` (the `__meta.id` field of each item). A personal access token with the `rootkey.write` scope can call it, in an organization that lets agents write.",
+        "description": "Creates a structured, integrity-hashed record inside a **table**.\n\n**This endpoint also creates versions.** ROOTKey groups a record's versions by the table's **primary key** — the schema's key column, which (until one is explicitly designated) is the **first field**, by convention an `id`.\n\n- If **no record with that key value exists yet**, the payload is stored as a new **root** record.\n- If a **record with the same key value already exists**, the payload is stored as a **new version** of that entity (a database-style update). The version's `parentId` is set to the existing root automatically — you do not send it.\n\nSo to update an entity, simply `POST` the same primary key again — there is **no separate version-creation endpoint**; versioning is a built-in behaviour of this route.\n\nVersioning only applies when the table has a schema **and** the payload is a keyed object with a non-empty key value; otherwise the record is stored as a standalone root.\n\n**Response:** returns only `{ chainId }`. The new record's `id` is **not** returned here — read it from `GET /platform/records` (the `__meta.id` field of each item). A personal access token with the `rootkey.write` scope can call it, in an organization that lets agents write.\n\n**Concurrent writes of the same key.** When several requests write the same key value at the same moment, each one is stored once, as the root or as a version of the root that exists when it is written; none is lost or stored twice. If a write cannot settle because the key keeps changing under it, the request answers `503` with a `Retry-After` header and stores nothing: send it again.",
         "tags": [
           "api-v1-records"
         ],
@@ -2582,6 +2582,62 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "The request was not applied and can be sent again as it is. Nothing was stored and the record was not counted against your plan. It happens when other requests are writing the same key at the same moment (for example a database connector delivering the same row) and this write could not settle after several attempts, or when the service is temporarily overloaded. The body is the same in both cases. Wait the number of seconds in the `Retry-After` header, then retry.",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before sending the same request again (1 to 3).",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "errorCode": {
+                          "type": "string",
+                          "enum": [
+                            "service_unavailable"
+                          ]
+                        },
+                        "retryAfterSeconds": {
+                          "type": "integer",
+                          "description": "The same value as the `Retry-After` header."
+                        },
+                        "timestamp": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "error": {
+                    "requestId": "4f1c2a9e-8b7d-4c3a-9e2f-6d5b1a0c7e84",
+                    "message": "The service is temporarily overloaded. Retry the request shortly.",
+                    "errorCode": "service_unavailable",
+                    "retryAfterSeconds": 2,
+                    "timestamp": "2026-12-04T10:15:30.000Z"
+                  }
+                }
+              }
+            }
           }
         },
         "parameters": [
@@ -3744,7 +3800,7 @@
     "/records/{recordId}/restore": {
       "patch": {
         "summary": "Restore a deleted record",
-        "description": "Brings a deleted record back. Returns 200 with an empty body. If the record's table is itself deleted, the request is refused with `table_also_deleted`: restore the table in the ROOTKey app first, then the record. With a personal access token it needs the `rootkey.delete` scope (a restore undoes a delete), an organization role that may restore records and an organization that lets agents write; a record of a RESTRICTED table is never restored by an agent. Agents can restore records but never delete one.",
+        "description": "Brings a deleted record back. Returns 200 with an empty body. If the record's table is itself deleted, the request is refused with `table_also_deleted`: restore the table in the ROOTKey app first, then the record. With a personal access token it needs the `rootkey.delete` scope (a restore undoes a delete), an organization role that may restore records and an organization that lets agents write; a record of a RESTRICTED table is never restored by an agent. Agents can restore records but never delete one. If another live record with the same key value was created while this one was deleted, the restore still returns 200: the live record stays the current one, and the restored record and its versions become versions of it. If other requests are writing the same key at that moment, the restore waits for them for up to 3 seconds and then answers `503` with a `Retry-After` header, leaving the record deleted: send it again.",
         "tags": [
           "api-v1-records"
         ],
@@ -3833,6 +3889,62 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "The record was not restored (it stays deleted) and the request can be sent again as it is. It happens when the restore waited more than 3 seconds for other requests writing the same key (for example a database connector delivering that row), when the key kept changing under it, or when the service is temporarily overloaded. The body is the same in every case. Wait the number of seconds in the `Retry-After` header, then retry.",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before sending the same request again (1 to 3).",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "errorCode": {
+                          "type": "string",
+                          "enum": [
+                            "service_unavailable"
+                          ]
+                        },
+                        "retryAfterSeconds": {
+                          "type": "integer",
+                          "description": "The same value as the `Retry-After` header."
+                        },
+                        "timestamp": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "error": {
+                    "requestId": "4f1c2a9e-8b7d-4c3a-9e2f-6d5b1a0c7e84",
+                    "message": "The service is temporarily overloaded. Retry the request shortly.",
+                    "errorCode": "service_unavailable",
+                    "retryAfterSeconds": 2,
+                    "timestamp": "2026-12-04T10:15:30.000Z"
+                  }
+                }
+              }
+            }
           }
         }
       }
