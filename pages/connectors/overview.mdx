@@ -58,9 +58,9 @@ Database connectors protect **table rows** instead of files, and differ from the
 | **Destination in ROOTKey** | A vault | A table — one connector per source table |
 | **What you deploy** | A Terraform module in your cloud account | One container (the agent) in your own network, next to the database |
 | **Filtering rules** | Yes | No — you choose the tables and can exclude columns |
-| **Deletes at the source** | Not propagated | The record is **marked deleted** in ROOTKey; it and its history are kept and can be restored until ROOTKey purges it permanently 3 years after the delete |
+| **Deletes at the source** | Not propagated | The record is **marked deleted** in ROOTKey; it and its history are kept and can be restored until ROOTKey purges it permanently after the organisation's retention period (by default 3 years, 1,095 days, after the delete; configurable per organisation) |
 
-Each database connector offers two **capture modes**. Oracle Database and PostgreSQL offer a read-only mode that needs nothing changed in the database, and a log-based mode for very large or very busy tables. IBM Db2 offers a read-only mode and a mode that uses a `ROW CHANGE TIMESTAMP` column; it has **no log-based capture yet**, and it is verified on Db2 for Linux, UNIX and Windows 12.1.6 only. Each connector's page explains when to use which, and what the database user of each mode can and cannot do.
+Each database connector offers two **capture modes**. Oracle Database and PostgreSQL offer a read-only mode that needs nothing changed in the database, and a log-based mode for very large or very busy tables. IBM Db2 offers a read-only mode and a mode that uses a `ROW CHANGE TIMESTAMP` column; it has **no log-based capture yet**, and it is verified only on Db2 for Linux, UNIX and Windows 12.1.6 (Linux x86_64). Db2 for z/OS is unverified and Db2 for i is not supported. Each connector's page explains when to use which, and what the database user of each mode can and cannot do.
 
 Your database credentials stay in the agent, inside your infrastructure. ROOTKey never connects to your database.
 

@@ -11,13 +11,14 @@ icon: database
   - **Db2 for z/OS is not verified.** An adapter exists, written from IBM's documentation and tested only against fixtures; the agent uses it only when you set `DB2_PLATFORM=ZOS`, and it has no `rowchange` mode.
   - **Db2 for i is not supported.** The agent refuses to start for it.
   - **There is no log-based capture yet.** This version reads the table. A table of 100 million rows is a poor fit; see [What a Scan Costs](#what-a-scan-costs-and-how-to-limit-it).
+  - **`DB2_SSL` defaults to `false`.** Unless you set it to `true`, the rows and the database password cross the network unencrypted. A real TLS handshake with a Db2 server has not been verified.
 
   The full list is under [What Was Verified, and What Was Not](#what-was-verified-and-what-was-not). Read it before pointing the agent at anything else.
 </Warning>
 
 ## How It Works
 
-The Db2 connector protects **table rows**, not files. A small agent (a single container) runs **inside your network**, reads the table you choose with a database user that can only `CONNECT` and `SELECT`, and sends every new or changed row to ROOTKey as a **versioned record**. When a row is deleted in Db2, its record is **marked deleted** in ROOTKey — it is not removed at once: the record and its whole version history stay and it can be restored, until ROOTKey purges it permanently 3 years after the delete.
+The Db2 connector protects **table rows**, not files. A small agent (a single container) runs **inside your network**, reads the table you choose with a database user that can only `CONNECT` and `SELECT`, and sends every new or changed row to ROOTKey as a **versioned record**. When a row is deleted in Db2, its record is **marked deleted** in ROOTKey — it is not removed at once: the record and its whole version history stay and it can be restored, until ROOTKey purges it permanently after the organisation's retention period. The default is 3 years (1,095 days) after the delete, and it can be configured per organisation.
 
 ```
 IBM Db2                      ROOTKey agent (your network)             ROOTKey API
@@ -44,12 +45,14 @@ Unlike the cloud-storage connectors there is no Terraform module: a Db2 database
 These are the things most likely to matter in a real deployment. Each is explained further down.
 
 1. **Verified on Db2 LUW 12.1.6 only**, in IBM's community container (Linux x86_64). Older Db2 LUW versions were not tested. **Db2 for z/OS is not verified**: its adapter was tested against fixtures only and must be selected explicitly. **Db2 for i is not supported.** See [Which Db2 Platforms](#which-db2-platforms).
-2. **No log-based capture yet.** The agent reads the table (`scan`) or uses a `ROW CHANGE TIMESTAMP` column (`rowchange`). `scan` reads the whole table every cycle: on a large table that is hours, and on a mainframe it consumes your paid CPU. See [What a Scan Costs](#what-a-scan-costs-and-how-to-limit-it).
+2. **No log-based capture yet.** The agent reads the table (`scan`) or uses a `ROW CHANGE TIMESTAMP` column (`rowchange`). `scan` reads the whole table every cycle: on a large table that is hours, and on a mainframe it consumes your paid CPU. Reading from a replica or a standby was not tried. See [What a Scan Costs](#what-a-scan-costs-and-how-to-limit-it).
 3. **A table needs a primary key, or `keyColumns`.** A table with neither is refused, and so is a key column of a type that has no stable text form. See [Keys](#keys).
 4. **The driver is IBM's `ibm_db`.** Building the image downloads IBM's CLI driver, so the build host needs outbound access to IBM. Alpine Linux is not supported; the image is Debian and x86_64 only. See [Prerequisites](#prerequisites).
 5. **From Linux, Db2 for z/OS and Db2 for i need a DB2 Connect licence.** Db2 LUW does not. For an old server you can pin an older IBM CLI driver, but checking IBM's compatibility matrix is your job, and an old server may offer only an old TLS version, or none.
 6. **No end-to-end throughput has been measured through this agent.** The figures that exist are the read side and the API alone, each with its own caveat; see [Throughput](#throughput).
-7. **`rowchange` mode cannot see deletes** on its own. They are found by a periodic full read. See [Choosing a Capture Mode](#choosing-a-capture-mode).
+7. **`rowchange` mode cannot see deletes** on its own, and its change stamp is the time of the *write*, not of the commit: it relies on an overlap and on a periodic full read. See [Choosing a Capture Mode](#choosing-a-capture-mode).
+8. **The Db2 client code page is forced to UTF-8** by the agent. Without that, non-ASCII text is silently corrupted.
+9. **`DB2_SSL` defaults to `false`.** Unless you set it to `true`, the rows and the database password cross the network unencrypted. A real TLS handshake with a Db2 server has not been verified. See [Security and Blast Radius](#security-and-blast-radius).
 
 ---
 
@@ -64,20 +67,19 @@ The agent finds changes in one of two ways. You choose with a single setting, `C
 | **Deletes reach ROOTKey** | Within one cycle: the same pass finds them. | **Only by the periodic full pass**, because a deleted row leaves no timestamp. With `FULL_SCAN_INTERVAL_MINUTES=0` no delete is ever seen, and the agent warns about it at startup. |
 | **Database user** | `CONNECT` and `SELECT`. | The same. |
 | **Changes to your database** | None. | None by the agent. The *table* must already have a `ROW CHANGE TIMESTAMP` column; the agent refuses to start for a table without one. |
-| **Where it connects** | The primary. Reading from a standby is not verified. | The same. |
+| **Where it was tested** | The one database server of the test. A standby was not tried. | The same. |
 | **z/OS adapter** | Available, unverified. | **Not offered.** The agent refuses to start with it. |
 
 <Note>
-  There is **no log-based capture** in this version. Reading the Db2 recovery log, per platform, is planned and not built. Until then the choice is between reading the whole table (`scan`) and reading by timestamp (`rowchange`).
+  There is **no log-based capture** in this version: a third, log-based mode is planned and not built. Until then the choice is between reading the whole table (`scan`) and reading by timestamp (`rowchange`).
 </Note>
 
 ### `scan` — nothing to change in the database
 
 **Advantages**
 
-- Needs only a user with `CONNECT` and `SELECT`. No table, column, trigger or setting is changed, and no capture licence is needed.
+- Needs only a user with `CONNECT` and `SELECT`. Nothing in the database is changed.
 - Deletes are found by the same pass as changes, within one cycle.
-- Makes no assumption about the table beyond having a key, so it is the one mode every platform the agent can talk to has in common.
 - Each table is independent: a problem with one does not hold back the others.
 
 **Disadvantages**
@@ -112,7 +114,9 @@ CREATE INDEX APP.ORDERS_RK_CHANGED ON APP.ORDERS (RK_CHANGED);
 - **The timestamp is the time of the write statement, not of the commit.** A row can commit after a read started although its timestamp is before that read's watermark. The agent therefore reads from 5 minutes before the watermark (fixed), and the stored hashes make the re-read free. A transaction that stays open longer than 5 minutes can still be missed by incremental reads; the next full read finds it.
 - **A clock change on the server** (daylight-saving time going back, a manual correction) makes new changes carry timestamps older than the watermark for as long as the shift lasts, and incremental reads miss them until the next full read. The timestamp has no time zone: run the database server in UTC if you rely on `rowchange`, or keep `FULL_SCAN_INTERVAL_MINUTES` short.
 - **Rows that existed when the column was added** read `0001-01-01 00:00:00.000000` until they are next updated. The agent's first cycle is a full read, so none is missed.
-- The column must be `TIMESTAMP(6)`; Db2 itself refuses `TIMESTAMP(12)` for it (`SQL0683N`). It may be `IMPLICITLY HIDDEN`.
+- The column must be `TIMESTAMP(6)`; Db2 itself refuses `TIMESTAMP(12)` for it (`SQL0683N`). It may be `IMPLICITLY HIDDEN` (a `SELECT *` does not return it; the agent names it).
+- The watermark is the server's `CURRENT TIMESTAMP` at the start of the last completed read, not the highest timestamp seen, so a long, paced full read cannot lose a row changed after the read had passed it.
+- **`rowchange` is not offered on the z/OS adapter**: the agent refuses to start with it there.
 - The timestamp column is **not sent** as part of the record, in either mode: it changes on every `UPDATE`, even one that changes nothing. A record is identical whichever mode captured it, and switching mode re-versions nothing.
 - **Not verified:** how the timestamp behaves across `LOAD`, `IMPORT`, restore, `ALTER TABLE … ADD COLUMN` on a very large table, or on a partitioned or `HADR` standby. If it matters, the periodic full read is your safety net.
 
@@ -128,7 +132,7 @@ CREATE INDEX APP.ORDERS_RK_CHANGED ON APP.ORDERS (RK_CHANGED);
 | Nothing may be changed in the database | `scan` |
 | Larger table that already has a `ROW CHANGE TIMESTAMP` column, a daily delay for deletes is acceptable | `rowchange` |
 | Table with tens or hundreds of millions of rows and no `ROW CHANGE TIMESTAMP` column | Not a good fit for this version (no log-based capture yet) |
-| Db2 for z/OS | `scan` only, unverified, and see [What a Scan Costs](#what-a-scan-costs-and-how-to-limit-it) |
+| Db2 for z/OS | `scan` only, unverified and untested on a mainframe; see [What a Scan Costs](#what-a-scan-costs-and-how-to-limit-it) |
 | Trying the connector for the first time | `scan` on a small table |
 
 ---
@@ -136,19 +140,25 @@ CREATE INDEX APP.ORDERS_RK_CHANGED ON APP.ORDERS (RK_CHANGED);
 ## What a Scan Costs, and How to Limit It
 
 <Warning>
-  **`scan` reads the whole table every cycle.** On a large table one pass takes hours. On a mainframe, every pass consumes **your paid CPU** (MIPS). `rowchange` mode does the same on every full read, and on its first run. There is no log-based capture yet, so **a table of 100 million rows is a poor fit** for this version.
+  **`scan` reads the whole table every cycle.** On a large table one pass takes hours. On a mainframe, every pass consumes **your paid CPU** (MIPS); z/OS was not tested at all. `rowchange` mode does the same on every full read. There is no log-based capture yet, so **a table of 100 million rows is a poor fit**, and a table that is too big to read every cycle has no good option in this version.
 </Warning>
 
-How a pass reads: per table, in key order, 1,000 rows at a time. Each page is a separate statement that starts after the last key of the previous one, so the table is never held in memory and no cursor or transaction stays open between pages. Pages are read `FOR READ ONLY WITH CS` (cursor stability, never uncommitted read). On a database where currently-committed semantics are switched off (`CUR_COMMIT = DISABLED`) a page can wait for a lock held by a writer; that case was not tested.
+`scan` reads every row of every protected table in every cycle, in key order, `FOR READ ONLY WITH CS` (cursor stability, never uncommitted read), through an index range scan on the primary key, 1,000 rows at a time. Each page is a separate statement that starts after the last key of the previous one, so the table is never held in memory and no cursor or transaction stays open between pages. What that costs:
 
-The controls you have:
+- **On the database:** one pass over the table (and its key index) per cycle, whatever changed. For a table of a few million rows that is minutes of light read load; for hundreds of millions of rows it is hours, and the next cycle only starts `POLL_INTERVAL_SECONDS` after the last one ended.
+- **On a mainframe:** CPU you pay for. Test with `SCAN_MAX_ROWS_PER_SECOND` first.
 
-- **`SCAN_MAX_ROWS_PER_SECOND`** caps the rows read per second (default `0`, no cap). It is an *average* rate: a page is never more than one second's worth of rows, and the agent waits after each page. It limits what the agent asks of the database; it does not limit the API calls, which cannot be faster than the rows. In a test on a real server, 60 rows at 40 rows/s took over a second, against under a second uncapped.
-- **`POLL_INTERVAL_SECONDS`** is the pause between the end of one cycle and the start of the next (5 to 86,400; default 300 in `scan`, 60 in `rowchange`). Raise it to read less often.
-- **Run it off-peak.** Schedule the load for the hours when the database, or the mainframe, has room.
-- **Read from a replica or standby if you have one**, to keep the load off the primary. Reading from an HADR standby was **not verified**.
-- **Keep statistics current.** A table that has never had `RUNSTATS` gets a poor plan for the paged read: measured at about a quarter of the speed (5,400 versus 22,000 rows/s on the test table). Db2's automatic statistics normally take care of it; a freshly loaded table may wait.
-- **Use `rowchange`** where the table already has a `ROW CHANGE TIMESTAMP` column, so that only the periodic full read touches the whole table.
+What lowers it:
+
+- **`SCAN_MAX_ROWS_PER_SECOND`**, an average cap on the rows read per second (default `0`, no cap). A page is at most one second of rows, and the agent waits after each page. It limits what the agent asks of the database; it does not limit the API calls, which cannot be faster than the rows. In a test on a real server, 60 rows at 40 rows/s took over a second, against under a second uncapped.
+- **A longer `POLL_INTERVAL_SECONDS`** (5 to 86,400; default 300 in `scan`, 60 in `rowchange`).
+- **Running off-peak.**
+- **`rowchange` mode** where the table has a `ROW CHANGE TIMESTAMP` column: then only the periodic full read is a full pass.
+- **Reading from a replica or standby was not tried.** If you want that, test it first.
+
+**Statistics matter.** A table with no statistics (`RUNSTATS` never run) was read about four times slower in the test (5,400 against 22,000 rows/s). Keep statistics current; Db2's automatic statistics normally take care of it, but a freshly loaded table may wait. The measured read-side figures are under [Throughput](#throughput). They are not an end-to-end figure.
+
+On a database where currently-committed semantics are switched off (`CUR_COMMIT = DISABLED`) a page can wait for a lock held by a writer; that case was not tested.
 
 ---
 
@@ -158,7 +168,7 @@ The controls you have:
 |---|---|
 | **Db2 for Linux, UNIX and Windows (LUW)**, 12.1.6 on Linux x86_64 | **Verified.** The agent reads the `SYSCAT` catalog views. |
 | Older Db2 LUW versions, LUW on Windows or AIX, pureScale, HADR standbys | **Not verified.** |
-| **Db2 for z/OS** | **Not verified.** A catalog adapter exists (it reads `SYSIBM.SYSTABLES`, `SYSCOLUMNS`, `SYSINDEXES`, `SYSKEYS`), written from IBM's documentation and tested only against fixtures. It has never talked to a mainframe. It is used only with `DB2_PLATFORM=ZOS`, and it has no `rowchange` mode. |
+| **Db2 for z/OS** | **Not verified.** A catalog adapter exists (it reads `SYSIBM.SYSTABLES` and `SYSIBM.SYSCOLUMNS` only; the primary key comes from the `KEYSEQ` column of `SYSCOLUMNS`), written from IBM's documentation and tested only against fixtures. It has never talked to a mainframe. It is used only with `DB2_PLATFORM=ZOS`, and it has no `rowchange` mode. |
 | **Db2 for i** | **Not supported.** `DB2_PLATFORM=IBMI` is refused at startup. |
 
 `DB2_PLATFORM` is `auto` by default. With `auto` the agent uses the LUW adapter when the server says it is Db2 LUW and **refuses to start for anything else**, so that nobody gets an unverified adapter by accident. If the server reports a product that contradicts `DB2_PLATFORM`, the agent logs `rootkey.db2.platform_mismatch` and honours your choice.
@@ -180,24 +190,23 @@ The agent **never writes to your tables**. It needs a database user that can con
 | Insert, update, delete, DDL on your tables | No |
 | Create anything | No: it owns no objects |
 | Read tables | Only the tables you grant (`SELECT`) |
-| Connect | To this one database (`CONNECT`) |
+| Connect | To this one database (`CONNECT`). Db2 grants `CONNECT` to `PUBLIC` by default, so on a default database this grant changes nothing. |
 
 The two grants are in [`sql/create-connector-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/main/db2/sql/create-connector-user.sql), and both capture modes need exactly these. Db2 LUW has no `CREATE USER`: a user is an account of the operating system, or of the LDAP or Kerberos security plug-in the instance authenticates with, so you create the account first and the script then grants it.
 
 - **`GRANT SELECT` on a table gives every column.** Db2 LUW has no column-level `SELECT` privilege. `excludeColumns` decides what the agent sends: an excluded column is left out of the query itself, not filtered afterwards.
-- **Row and column access control (RCAC) and label-based access control (LBAC).** If the table has row permissions or labels, the user sees only the rows it is allowed to see, and the agent takes the other rows for absent, which it would report as deleted (the [mass-delete safety valve](#mass-delete-safety-valve) holds back a large number of them). Either give the user the rights to see every row, or expect that. This was **not tested**.
+- **Row and column access control (RCAC) and label-based access control (LBAC).** Db2 applies them before the agent sees the data. If the table has RCAC row permissions or LBAC labels, the agent sees only the rows its user may see: the rest look absent, and a row that becomes invisible is marked deleted in ROOTKey after the next scan (the [mass-delete safety valve](#mass-delete-safety-valve) holds back a large number of them). If it has RCAC column masks, the agent sends the **masked** values. None of this was tested.
 - **The catalog.** The agent reads the table definition (columns, types, primary key) from the `SYSCAT` views, which Db2 lets every user read unless the database was created with the `RESTRICTIVE` option. The script says what to grant on such a database; that case was **not tested**.
 
 ### Controls
 
 - **The agent runs in your infrastructure.** Database credentials never leave it. ROOTKey has no access to your database and never receives a credential.
-- **Restrict the user** to the agent's address and the one database, and audit it: the agent's sessions are identifiable in the database by `CLIENT_APPLNAME = 'rootkey-db2-connector'`.
-- **TLS.** `DB2_SSL=true` connects over TLS, optionally verifying the server against a PEM certificate (`DB2_SSL_CERT_FILE`). The agent refuses to start if that file is missing, unreadable or not a PEM certificate, and refuses a certificate file without `DB2_SSL=true`. **A real TLS handshake with a database was not verified**: whether the agent verifies a real server certificate, and what a wrong certificate does, is unproven.
-- **Close the egress.** The agent needs exactly one outbound destination at run time: the ROOTKey API over HTTPS (plus your Db2 server). With egress limited to it, even a compromised agent has nowhere else to send data.
+- **Audit the user.** The agent's sessions are identifiable in the database by `CLIENT_APPLNAME = 'rootkey-db2-connector'`.
+- **TLS is off by default.** `DB2_SSL` defaults to `false`: unless you set it to `true`, the rows and the database password travel unencrypted. `DB2_SSL=true` connects over TLS, and `DB2_SSL_CERT_FILE` is the server certificate (a PEM file) the connection is checked against. The agent refuses to start if that file is missing, unreadable or not a PEM certificate, and refuses a certificate file without `DB2_SSL=true`. **A real TLS handshake with a database was not verified**: whether the agent verifies a real server certificate, and what a wrong certificate does, is unproven.
 - **Only what you list leaves.** Only the rows of the configured tables are sent.
 - **One API key per table.** A Connector API Key can only write records into its own ROOTKey table. It cannot read anything and cannot call any other endpoint.
 - **Hardened container.** The example deployment runs as a non-root user with a read-only filesystem, no capabilities and secrets mounted as files.
-- **Local state.** The agent's `state.db` holds, per protected row, its key value and the SHA-256 of its content, not the row's other column values. Treat it as you would a list of your primary keys. Both it and the dead-letter file are created with owner-only permissions.
+- **Local state.** The agent's `state.db` (SQLite, in `STATE_DIR`) holds, per protected row, its **key value**, the SHA-256 of its content and whether it was reported deleted, not the row's other column values; per table, the scan generation and the `rowchange` watermark; and the SHA-256 of rows that have no usable key (so each is reported once). Treat it as you would a list of your primary keys. The dead-letter file `dead-letter.jsonl` holds, per rejected record, the table, the operation, the content hash, the reason, and the key **as a hash and a length**, never the key itself, and no column values. Both are created with owner-only permissions.
 - **Open source.** The agent's code is public and can be audited before it is deployed.
 
 ---
@@ -206,21 +215,43 @@ The two grants are in [`sql/create-connector-user.sql`](https://github.com/ROOT-
 
 A table needs a key: its `PRIMARY KEY`, or `keyColumns` in `DB2_TABLES` naming `NOT NULL` columns that uniquely identify a row. **Without either, the agent refuses to start and names the table.** A single-column key is sent as its plain text; a composite key as a JSON array of texts in key-column order.
 
-Because the key is how ROOTKey identifies a record, only column types that have one stable text form are accepted:
+Because the key is how ROOTKey identifies a record, only column types that have one stable text form are accepted. Below is every refusal that exists. The first group stops the agent from starting on that table (it names the table and the reason); the second group concerns single rows and is decided when the row is read.
 
-| Key column type | Result |
+| Key column type or key | Result |
 |---|---|
 | `SMALLINT`, `INTEGER`, `BIGINT` | Allowed. `-7`, `9223372036854775807`. |
 | `DECIMAL(p,s)` | Allowed, in one canonical spelling: `1234.50`, `-0.05`, `0.00` (Db2 itself prints `.50`, `-.05`; the agent always writes the leading zero and never drops a digit). |
-| `CHAR(n)`, `VARCHAR(n)` | Allowed, **without trailing blanks**. See below. |
+| `CHAR(n)`, `VARCHAR(n)` | Allowed, **without trailing blanks**. See below. The column may be at most 16,336 bytes long (the agent pages by the key's hex); no index allows more. |
 | `DATE`, `TIME`, `TIMESTAMP(p)` | Allowed. `2026-07-01`, `08:05:09`, `2026-07-01 08:05:09.123456` (with as many fraction digits as the column has). |
-| `REAL`, `DOUBLE`, `DECFLOAT` | **Refused.** Approximate numbers have no single text form. |
-| `CLOB`, `BLOB`, `DBCLOB`, `XML` | **Refused** (and Db2 does not allow them in a primary key either). |
-| `GRAPHIC`, `VARGRAPHIC`, `BOOLEAN`, `FOR BIT DATA` strings, `LONG VARCHAR`, user-defined types | **Refused.** |
+| No primary key and no `keyColumns` | **Table refused.** |
+| `REAL`, `DOUBLE`, `DECFLOAT` | **Table refused.** Approximate numbers have no single text form. |
+| `CLOB`, `BLOB`, `DBCLOB`, `XML` | **Table refused** (and Db2 does not allow them in a primary key either). |
+| `GRAPHIC`, `VARGRAPHIC`, `BOOLEAN`, `FOR BIT DATA` strings, `LONG VARCHAR`, user-defined types | **Table refused.** |
+| A key column that is nullable, excluded, a `ROW CHANGE TIMESTAMP`, or has a name the ROOTKey API reserves | **Table refused.** |
+| More than 32 key columns | **Refused at startup** (`keyColumns`), or when the table is planned (a primary key): the API accepts at most 32. |
+| A key that is empty, or only blanks (`''`, `'   '`) | **Row refused.** The API needs a key of at least one character. |
+| A key longer than 4,096 characters (a composite key counted as its JSON text, with its quotes and brackets) | **Row refused.** |
+| A key that contains a NUL character, or bytes that are not valid UTF-8 | **Row refused.** See [NUL characters and invalid bytes](#nul-characters-and-invalid-bytes). |
 
-**Trailing blanks.** Tested on Db2 12.1.6: for `CHAR` and `VARCHAR`, Db2 ignores trailing blanks in comparisons and uniqueness (`'abc'` and `'abc '` cannot both be stored in a `VARCHAR` primary key); leading blanks and case are significant. The agent therefore spells a `CHAR` or `VARCHAR` key **with its trailing blanks removed**: a value stored as `'xyz   '` has the key `xyz`. A non-key `VARCHAR` column is sent exactly as stored; a `CHAR` column is sent without its padding.
+### Refused rows
 
-A key column of a type the agent skips (see [Columns that are not sent](#columns-that-are-not-sent)) is refused, and so is a key column with a name ROOTKey reserves. **Do not change the key of a protected table:** ROOTKey identifies a record by its key string, so changing `keyColumns` would make every row a new record.
+A refused row is written to the dead-letter file **once** and remembered, then skipped silently on every later cycle. It is **never sent, never stored, and never deleted**. That row is not in ROOTKey, and nothing in ROOTKey says so except the one dead-letter entry and the one `rootkey.record.dead_letter` log line (its reason ends in "reported once"). Fix the row (or the key design) and the next cycle delivers it.
+
+The log line and the dead-letter file give the key as a hash and a length, not as the key, because a key is often personal data. To find a refused row, hash the key you suspect: `printf %s 'THE KEY' | sha256sum | cut -c1-16` gives the 16 hex digits to look for after `sha256:`.
+
+### NUL characters and invalid bytes
+
+IBM's driver ends a text value at its first NUL character, and turns bytes that are not valid UTF-8 into U+FFFD. Neither can be seen from the text the driver returns, and either would silently change a value, or make two different keys look the same. Both are guarded, and both fixes were tested against Db2 12.1.6:
+
+- **Keys.** The agent reads a `CHAR` or `VARCHAR` key as the hex of its stored bytes and pages by them. A key with a NUL or invalid UTF-8 is a refused row (above): it is not delivered under a shortened key, no other row's state is touched, and the scan carries on past it.
+- **Values.** For every `CHAR`, `VARCHAR`, `GRAPHIC` and `VARGRAPHIC` column the database also reports the value's length in characters, its size in bytes and whether it truly contains U+FFFD (a genuine U+FFFD is delivered). A value that does not match what the driver returned is **not delivered**: the row is dead-lettered (the reason names the column), **kept alive in ROOTKey with its previous version**, and offered again on the next scan, so it is reported on every cycle until the data is fixed. The API refuses a NUL in a value anyway. `LONG VARCHAR` and `LONG VARGRAPHIC` are checked as large objects (by length). It is not proven that no combination of invalid bytes can slip past: the check compares sizes and counts, not the bytes themselves.
+- **No progress.** A scan whose page ends at the same key as the page before it stops with "reading made no progress" and fails that table (other tables go on), instead of repeating the page for ever.
+
+### Trailing blanks
+
+Tested on Db2 12.1.6: for `CHAR` and `VARCHAR`, Db2 ignores trailing blanks in comparisons and uniqueness (`'abc'` and `'abc '` cannot both be stored in a `VARCHAR` primary key); leading blanks and case are significant. The agent therefore spells a `CHAR` or `VARCHAR` key **with its trailing blanks removed**: a value stored as `'xyz   '` has the key `xyz`. The same spelling is used to page, to store and to compare. A non-key `VARCHAR` column is sent exactly as stored; a `CHAR` column is sent without its padding.
+
+A key column of a type the agent skips (see [Columns that are not sent](#columns-that-are-not-sent)) is refused, and so is a key column with a name ROOTKey reserves: name other columns in `keyColumns`, or expose the key under another name with a generated column. **Do not change the key of a protected table:** ROOTKey identifies a record by its key string, so changing `keyColumns` would make every row a new record.
 
 Later versions that read the Db2 log may tighten these rules, because a log reader would spell keys through a different path.
 
@@ -228,7 +259,7 @@ Later versions that read the Db2 log may tighten these rules, because a log read
 
 ## Deletes
 
-A delete is sent as its own operation and ROOTKey **marks the record deleted**. The record and its history remain and can be restored; ROOTKey purges a deleted record permanently 3 years after the delete. If the same key is inserted again later, it becomes a new live record next to the deleted one. The agent remembers which keys it has reported deleted, so a delete is sent once, and a re-inserted row is sent again even if its values equal the deleted one.
+A delete is sent as its own operation and ROOTKey **marks the record deleted**. The record and its history remain and can be restored; ROOTKey purges a deleted record permanently after the organisation's retention period: by default 3 years (1,095 days) after the delete, configurable per organisation. If the same key is inserted again later, it becomes a new live record next to the deleted one. The agent remembers which keys it has reported deleted, so a delete is sent once, and a re-inserted row is sent again even if its values equal the deleted one.
 
 - In `scan` mode, every row read is stamped with the number of the scan. When a scan has completed, the rows ROOTKey holds that carry an older stamp are gone, and a delete is sent for each. A scan that fails half-way never produces a delete.
 - In `rowchange` mode, deletes are found only by the periodic full read.
@@ -251,7 +282,7 @@ If a full read finds more than `MAX_DELETE_PERCENT` (default **20**) of a table'
 - For `rowchange`: a `ROW CHANGE TIMESTAMP` column on each table.
 - Network access from the agent to Db2 (port 50000 by default) and, outbound over HTTPS, to the ROOTKey API.
 - **Docker**, or Node.js 22.13 or later and IBM's CLI driver (installed by `npm install`) to run the agent directly.
-- A persistent local disk for the agent's state: about 140 bytes per protected row.
+- A persistent local disk for the agent's state (`STATE_DIR`): about 140 bytes per protected row.
 - **Statistics on the tables** (`RUNSTATS`); see [What a Scan Costs](#what-a-scan-costs-and-how-to-limit-it).
 
 ### Driver and image
@@ -269,7 +300,7 @@ If a full read finds more than `MAX_DELETE_PERCENT` (default **20**) of a table'
 
 <Steps>
   <Step title="Create the ROOTKey table and the connector">
-    In the ROOTKey dashboard, create (or choose) a **table** for each Db2 table you want to protect, then create an **IBM Db2** connector that points at it. The wizard has three steps: **Basics**, **Config** and **Deploy**. In **Config**, give the **Schema** and the **Source table**, optionally a **Database name** (a label shown in ROOTKey), and choose the **Change capture**: **Periodic read** (`scan`) or **Row change timestamp** (`rowchange`). The wizard never asks for a database credential. Copy the **Connector API Key** — it is shown only once.
+    In the ROOTKey dashboard, create (or choose) a **table** for each Db2 table you want to protect, then create an **IBM Db2** connector that points at it. The wizard has three steps: **Basics**, **Config** and **Deploy**. In **Config**, give the **Schema** and the **Source table**, optionally a **Database name** (a label shown in ROOTKey; leave it empty to use the name the database reports), and choose the **Change capture**: **Periodic read** (`scan`) or **Row change timestamp** (`rowchange`). The wizard says that the agent reads the table with a SQL read and changes nothing in the database. It never asks for a database credential. In **Deploy**, copy the **API key** — it is shown only once, and never again after you close the dialog.
   </Step>
 
   <Step title="Create the database user">
@@ -318,12 +349,13 @@ If a full read finds more than `MAX_DELETE_PERCENT` (default **20**) of a table'
     DB2_DATABASE=APPDB
     DB2_USER=rootkey_connector
     DB2_PASSWORD_FILE=/run/secrets/db2_password
+    # DB2_SSL is false unless you set it: rows and password then travel unencrypted.
     DB2_TABLES=[{"schema":"APP","table":"ORDERS","apiKeyFile":"/run/secrets/key_app_orders"}]
     CAPTURE_MODE=scan
     ```
 
     <Note>
-      For a single table the short form `DB2_TABLES=APP.ORDERS` works too, but it **upper-cases the names**, as Db2 does for unquoted identifiers. If a name is lower or mixed case in Db2 (it was created in quotes), use the JSON form, which takes names exactly as written, and check the `DB2_TABLES` line the **Deploy** step shows against the real name.
+      For a single table the short form `DB2_TABLES=APP.ORDERS` works too, but the agent **upper-cases the names**, as Db2 does for unquoted identifiers. A name with any lower-case letter (a table created in quotes) must use the JSON form, which takes names exactly as written. The wizard does this: it writes the short form only when the schema and the table are already upper case, and the JSON form otherwise.
     </Note>
   </Step>
 
@@ -332,7 +364,7 @@ If a full read finds more than `MAX_DELETE_PERCENT` (default **20**) of a table'
     docker compose -f docker-compose.example.yml up -d --build
     ```
 
-    The build downloads IBM's CLI driver, so the build host needs outbound access to IBM; the running container does not. Pin the checkout to a release tag before building, so that two deployments a week apart run the same code.
+    The agent calls the ROOTKey API over HTTPS and connects to your database on the database's port. The build downloads IBM's CLI driver, so the build host needs outbound access to IBM; the running container does not. Pin the checkout to a release tag before building, so that two deployments a week apart run the same code.
   </Step>
 
   <Step title="Verify">
@@ -356,8 +388,8 @@ If a full read finds more than `MAX_DELETE_PERCENT` (default **20**) of a table'
 | `DB2_PORT` | No | `50000` | Port of the server. |
 | `DB2_DATABASE` | Yes | — | The database that holds the tables (on z/OS, the location name). One agent serves one database. |
 | `DB2_USER` | Yes | — | The connector's database user. |
-| `DB2_PASSWORD` / `DB2_PASSWORD_FILE` | Yes | — | Its password, or the path of a file containing it. It must not contain `;` or a line break. |
-| `DB2_SSL` | No | `false` | `true` connects over TLS. The port must be one that listens for TLS: a plain port makes the logon hang and the agent end (see [Reliability](#reliability)). |
+| `DB2_PASSWORD` / `DB2_PASSWORD_FILE` | Yes | — | Its password, or the path of a file containing it. It must not contain `;`, a NUL or a line break. |
+| `DB2_SSL` | No | `false` | **Off by default: unless you set it to `true`, the rows and the password travel unencrypted.** `true` connects over TLS. The port must be one that listens for TLS: a plain port makes the logon hang and the agent end (see [Reliability](#reliability)). A real TLS handshake with a Db2 server has not been verified. |
 | `DB2_SSL_CERT_FILE` | No | — | PEM file of the server's certificate, used to verify it. Needs `DB2_SSL=true`; the agent refuses to start if the file is missing, unreadable or not a PEM certificate. |
 | `DB2_PLATFORM` | No | `auto` | `auto`, `LUW`, `ZOS` or `IBMI`. See [Which Db2 Platforms](#which-db2-platforms): `IBMI` is refused. |
 | `DB2_TABLES` | Yes | — | Tables to protect, each with its Connector API Key. See below. |
@@ -366,7 +398,7 @@ If a full read finds more than `MAX_DELETE_PERCENT` (default **20**) of a table'
 | `SCAN_MAX_ROWS_PER_SECOND` | No | `0` (no cap) | Upper bound on the rows read per second during a read of a table (0 to 10,000,000). See [What a Scan Costs](#what-a-scan-costs-and-how-to-limit-it). |
 | `ROOTKEY_API_URL` | No | `https://api.rootkey.ai` | ROOTKey API base URL. Must use `https://`. |
 | `ROOTKEY_RECORDS_PATH` | No | `/api-v1/connectors/records` | Path of the records endpoint. |
-| `DB2_DATABASE_LABEL` | No | Database name | Name of this database as ROOTKey sees it. Set it if two databases share a name. Do not change it afterwards: the local state is filed under it. |
+| `DB2_DATABASE_LABEL` | No | Database name | Name of this database as ROOTKey sees it (at most 128 characters; the agent refuses to start with a longer one). Set it if two databases share a name. Do not change it afterwards: the local state is filed under it. |
 | `POLL_INTERVAL_SECONDS` | No | `300` (`scan`), `60` (`rowchange`) | Pause between the end of one cycle and the start of the next (5 to 86,400). |
 | `FULL_SCAN_INTERVAL_MINUTES` | No | `0` (`scan`), `1440` (`rowchange`) | `rowchange` only: how often to compare every row, the only way a delete is found. `0` = never. Not used in `scan` mode, where every cycle is a full comparison. |
 | `MAX_DELETE_PERCENT` | No | `20` | A full read that finds more than this share of a table missing sends no delete. `100` disables the check. |
@@ -387,11 +419,11 @@ If a full read finds more than `MAX_DELETE_PERCENT` (default **20**) of a table'
 |---|---|
 | `apiKeyFile` | Path of a file holding the Connector API Key of this table's connector. `apiKey` takes the key inline instead; prefer the file. The agent refuses to start when a table has no key or two tables share one, and never logs a key. |
 | `excludeColumns` | Columns that must never leave the database. They are left out of the query itself. |
-| `keyColumns` | The `NOT NULL` columns that uniquely identify a row, for tables with no `PRIMARY KEY`. |
+| `keyColumns` | The `NOT NULL` columns that uniquely identify a row, for tables with no `PRIMARY KEY`. At most 32: the agent refuses to start with more. |
 
 In a `.env` file read by Docker Compose, an unquoted value ends at ` #` and `$NAME` is substituted: if a name contains either, put the whole JSON in single quotes.
 
-For a single table there is a short form, with the key in `ROOTKEY_API_KEY_FILE`. It takes ordinary names only (letters, digits, `_`, `$`, `#`) and upper-cases them:
+For a single table there is a short form, `SCHEMA.TABLE`, with the key in `ROOTKEY_API_KEY_FILE`. It takes ordinary names only (letters, digits, `_`, `$`, `#`) and the agent upper-cases them, so a name that must keep a lower-case letter, or has a space, a hyphen or `@`, goes through the JSON form:
 
 ```bash
 DB2_TABLES=APP.ORDERS
@@ -412,13 +444,15 @@ The full reference is in the [repository README](https://github.com/ROOT-Key/roo
 ## Reliability
 
 - **At-least-once, no gaps.** If anything fails — database unreachable, API down, agent killed mid-cycle — nothing is confirmed and the next cycle starts from the same place. Rows already delivered are skipped by their hash.
-- **Idempotent.** A row re-sent with the same content is a no-op in ROOTKey, and so is a delete of a key that is unknown or already deleted. Replaying a batch changes nothing.
+- **Idempotency: two things work together.** The agent keeps, in its local state, the SHA-256 of what ROOTKey last accepted for each row (its `hash`) and does not send a row whose hash has not changed. That hash only decides what the agent sends: it is not an idempotency key. The agent includes it in the request, but the API does not read it. The API decides for itself what a replay means: it versions a record per key, compares the sanitised data with the latest version using its **own** hash, and answers `created`, `versioned` or `unchanged`; a delete of a key that is unknown or already deleted answers `not_found`. So replaying a batch changes nothing, and what makes it safe is the API's own comparison, not the agent's hash.
 - **A request is all-or-nothing.** ROOTKey applies every record of a request or none of it. If it refuses the request (`400` for an invalid record, `429` quota, `410` table deleted or paused), nothing of that request is stored, and the same request can be sent again as it is.
 - **A rejected record does not block the table.** On a `400` the agent splits the batch in half, again and again, to isolate the record ROOTKey will not take, delivers the rest, and writes the rejected one to a dead-letter file. It is offered again the next time the row is read.
+- **A refused update leaves the old version in ROOTKey.** If the API refuses the new version of a row (a `400`), ROOTKey keeps its previous version, the row is dead-lettered and offered again on every scan. It is never turned into a delete: the row is stamped as still existing. Until the cause is fixed, ROOTKey is out of date for that row, and the log says so every cycle.
 - **A rejected connector stops the cycle.** `401`, `403`, `404` or `410` means the key is wrong, belongs to a connector of another type, or its ROOTKey table was deleted or paused: every record would fail. Nothing is dead-lettered; the agent logs `rootkey.connector.fatal` and tries again next cycle.
 - **Transient failures** (network, `408`, `425`, `429`, `5xx`) are retried with exponential backoff, then left for the next cycle.
 - **Tables are independent.** One failing table (dropped, privilege revoked) does not stop the others.
 - **A fresh connection per cycle.** Database restarts and firewall idle timeouts need no handling.
+- **Stopping is only between cycles.** On `SIGTERM` (`docker stop`) the agent finishes the cycle in progress and then exits. A long scan can outlive the grace period of `docker stop` (10 seconds by default), and Docker then kills the process. Nothing is lost by that: the state is crash-safe and delivery is at-least-once. Set `stop_grace_period` if you want a clean stop, or expect the kill.
 - **A logon that never answers ends the process.** A server that accepts the connection and then says nothing (for example `DB2_SSL=true` against a port that does not speak TLS) blocks IBM's driver without end. The agent gives the logon 90 seconds, then logs `rootkey.connector.fatal` and ends itself, so that the container's restart policy brings it back. Nothing is lost by it: the local state is crash-safe.
 - **The read never uses uncommitted data**, and a reader does not wait for writers when the database uses currently-committed semantics (the default of a new database).
 
@@ -434,8 +468,11 @@ The full reference is in the [repository README](https://github.com/ROOT-Key/roo
   - at most **1 MB** for the whole record.
 - **A schema change re-versions the table.** Adding, dropping, renaming or retyping a column changes every row's hash, so every row is sent once more as a new version.
 - **One database per agent, one agent per state directory.** Two agents sharing a state volume would both send every change.
+- **The state is filed under the database, schema and table, not under the Connector API Key.** If you delete a connector in ROOTKey and create a new one for the same Db2 table, the agent believes ROOTKey already holds every row and sends nothing (until a row changes). To start the table afresh, stop the agent and delete its state (the files `state.db`, `state.db-wal` and `state.db-shm` in `STATE_DIR`, or the whole state volume, for example `docker compose down && docker volume rm` followed by the state volume's name), then start it: the next scan sends every row. Reset the dead-letter file the same way if you want it empty.
 - **Do not change the key of a protected table.** See [Keys](#keys).
-- **The password must not contain `;`.** The Db2 CLI connection string has no quoting for it, so the agent refuses to start and says so, instead of failing authentication with a password that looks right. Host, database and user names are checked too.
+- **The password must not contain `;`.** The Db2 CLI connection string has no quoting for it, so the agent refuses to start and says so, instead of failing authentication with a password that looks right. The host, database and user names are checked with a stricter rule: they may not contain `;`, `=`, `{`, `}`, a NUL or a line break (the password: only `;`, a NUL and line breaks).
+- **Startup checks on what the API accepts.** The agent refuses to start with a `DB2_DATABASE_LABEL` of more than 128 characters, or with `keyColumns` naming more than 32 columns, because the API would refuse every request.
+- **Masks and permissions are applied by Db2 before the agent sees the data.** See [Security and Blast Radius](#security-and-blast-radius).
 - **Losing the state directory** is safe but not free: the next start re-reads every table and re-sends every row, which the API turns into no-ops. One thing is lost with it: rows deleted in Db2 whose delete had not been sent yet stay live in ROOTKey, because the agent no longer knows it ever sent them.
 
 ### Columns that are not sent
@@ -455,21 +492,23 @@ Values are converted to text **inside the database**, so a record, and its hash,
 
 ## Throughput
 
-**No end-to-end throughput has been measured through a Db2 agent.** Do not read the figures below as a prediction, and do not extrapolate them to estimate how long a large table will take. Plan the first load of a large table with your account team before starting.
+**No end-to-end throughput has been measured through a Db2 agent.** Do not read the figures below as a prediction, and do not extrapolate them to estimate how long a large table will take.
 
 There are two kinds of figure, and neither is end to end:
 
-- **The API alone.** ROOTKey stores each request of up to 100 records in one database transaction. In a local test of the API alone, at 100 records per request, with no agent and no network in between, it stored roughly **1,100–1,800 new rows per second per agent**. This was measured locally, never end to end through an agent and never on a customer's infrastructure.
-- **The read side of the agent.** A scan of a table of 1,000,000 rows (6 columns: `INTEGER` key, two `VARCHAR`, `CHAR(8)`, `DECIMAL(12,2)`, `TIMESTAMP(6)`), page size 1,000, statistics collected, one connection, the Db2 container on the *same host* as the agent, a 4-vCPU x86_64 virtual machine with 15 GB of memory, Node 22, with the **ROOTKey API stubbed out**:
+- **The API alone.** In a local test of the API, at 100 records per request, it stored roughly **1,100–1,800 new rows per second per agent**. This was measured locally, never end to end through this agent and never on a customer's infrastructure.
+- **The read side of the agent.** A scan of a table of 1,000,000 rows (6 columns: `INTEGER` key, two `VARCHAR`, `CHAR(8)`, `DECIMAL(12,2)`, `TIMESTAMP(6)`), page size 1,000, with `RUNSTATS` collected, one connection, the Db2 container on the *same host* as the agent, a 4-vCPU x86_64 virtual machine with 15 GB of memory, Node 22, with the **ROOTKey API stubbed out**:
 
   | What | Rows per second |
   |---|---|
-  | Raw paged read, values rendered to text inside Db2 | about 23,000 |
-  | Read, decode and hash | about 20,200 |
-  | The whole first scan with the API stubbed out (read, decode, hash, batch, local state) | about 16,000 |
-  | A second scan of the unchanged table (hash comparison only, nothing sent) | about 16,600 |
+  | Raw paged read, values rendered to text inside Db2 | about 19,200 (52.0 s for 1,000,000) |
+  | Read, decode and hash | about 16,800 |
+  | The whole first scan with the API stubbed out (read, decode, hash, batch, local state in SQLite) | about 13,700 (72.9 s) |
+  | A second scan of the unchanged table (hash comparison only, nothing sent) | about 14,700 (67.9 s) |
 
-  These are a ceiling for one table on one connection with a local database and an API that accepts everything instantly. They are not a prediction for yours: a network, a busier database, wider rows and a mainframe will all give less, and they say nothing about the time through ROOTKey. A table without statistics was measured at about 5,400 rows/s.
+  These are the **read side only**, with an API that accepts everything instantly; they say nothing about end-to-end throughput through ROOTKey, which is bounded by the API. They are a ceiling for one table on one connection with a local database, not a prediction for yours: a network, a busier database, wider rows and a mainframe will all give less. A table without statistics was measured at about 5,400 rows/s.
+
+  These figures were re-measured after the character guards were added (each text column now also asks the database for its length, size and U+FFFD, and each key its hex); the same test before them gave 23,000, 20,200, 16,000 and 16,600 rows/s, so the guards cost about 15 %. An independent re-run on another machine, on 300,000 rows, measured about 11,600 rows/s for the raw read and about 9,300 with state. That re-run was on the first version of the agent, before these guards: the same order of magnitude, on different hardware.
 
 After the first load, only changed rows are sent.
 
@@ -484,7 +523,7 @@ The agent logs to stdout and stderr. Use these **stable log markers** for alerti
 | `rootkey.connector.fatal` | The API refused the connector (`401`, `403`, `404`, `410`), the agent could not start (`refused=true` when it refused the setup: a platform, a table, a key), or a logon never answered and the agent ended. | Any occurrence → page. |
 | `rootkey.db2.cycle_failed` | The agent could not connect to the database. | More than a few in a row. |
 | `rootkey.db2.table_failed` | One table could not be synced (dropped, privilege revoked, API unavailable). Other tables continue. | Any occurrence. |
-| `rootkey.record.dead_letter` | A record was rejected for good or exceeds the size limits. Details are in `dead-letter.jsonl` (table, key, operation, hash and reason; no column values). | Any occurrence. |
+| `rootkey.record.dead_letter` | A record was rejected for good, is beyond the size limits, has a refused key, or a value that could not be read faithfully. The line carries `key_hash` and `key_length`, never the key. Details are in `dead-letter.jsonl`. | Any occurrence. |
 | `rootkey.db2.mass_delete_suspected` | A full read found more than `MAX_DELETE_PERCENT` of a table missing. **No delete was sent.** Repeated at every full read until resolved. | Any occurrence → a person decides. |
 | `rootkey.db2.column_skipped` | A column is not sent and not protected: `unsupported_type`, `reserved_name` or `row_change_timestamp`. | Review once. |
 | `rootkey.db2.delete_detection_off` | `rowchange` with `FULL_SCAN_INTERVAL_MINUTES=0`: no delete will ever be found. | Fix the setting. |
@@ -498,39 +537,47 @@ Synced APP.ORDERS (changes): scanned=2 sent=1 unchanged=1 deleted=0 dead_lettere
 
 `(full)` means the table was read in full, `(changes)` that only rows changed since the watermark were read.
 
+The **dead-letter file** `dead-letter.jsonl` (in `STATE_DIR`) has one JSON line per rejected record: the table, the operation, the content hash, the reason, and the key as `keyHash` (`sha256:` and the first 16 hex digits of the SHA-256 of the key) and `keyLength`. There is no `key` field and no column value. To find the row for a suspected key, run `printf %s 'THE KEY' | sha256sum | cut -c1-16`.
+
 ---
 
 ## What Was Verified, and What Was Not
 
 ### Verified
 
-Everything below was run against a real **Db2 v12.1.6.0** server: IBM's community container (`icr.io/db2_community/db2:latest`, Linux x86_64, database in UTF-8). The ROOTKey side was a **stand-in endpoint** that enforces the documented wire contract (1 to 100 records per request, `x-api-key`, one status per record, a request with a bad record refused with `400` and none of it applied).
+Everything below was run against a real **Db2 v12.1.6.0** server: IBM's community container (`icr.io/db2_community/db2:latest`, Linux x86_64, database in UTF-8). The ROOTKey side was a **stand-in endpoint** that enforces the wire contract (1 to 100 records per request, `x-api-key`, upserts with key, hash, scn and data, deletes with key and scn, `scn` at most 40 characters, one status per record: `created`, `versioned`, `unchanged`, `deleted`, `not_found`, a request with a bad record refused with `400` and none of it applied).
+
+**Tests.** Without a Db2 server (what CI runs): **323 passed, 65 skipped, 0 failed**. The 65 are the 64 integration tests and the read-side benchmark. Coverage of the code that is not the I/O wrapper: 99.1 % of statements, 97.5 % of branches. With the Db2 container: **387 passed, 1 skipped (the benchmark), 0 failed**, in 13 suites: 323 unit tests (configuration, catalog adapters against fixtures, key and value rules, the character guards, the state store, retry, pacing, `scan` and `rowchange` capture, and the whole agent against the stand-in endpoint over real HTTP, including `400` and `413` splitting) and 64 integration tests against Db2 12.1.6.
+
+After the first version of the connector, an independent reviewer reproduced defects with their own tests against the same container: wrong deletes after a key containing a NUL, an endless scan over keys that are not UTF-8, values cut at a NUL, keys that collide, a refused update that turned into a delete, rows re-reported every cycle. Each is now a test of its own, written to fail first. Run against the code before the fix, 7 of the 8 new integration tests failed (the eighth, a regression guard for multi-byte keys, passed before and after), and the reviewer's reproductions now end as they should: no row deleted that exists, no endless scan, no collision.
+
+What the integration tests covered:
 
 - **Catalog:** columns, types, nullability, the primary key in key order, a `ROW CHANGE TIMESTAMP` column (also implicitly hidden), a view, a missing table, a table with no key, a nullable key, a distinct type that is skipped, and quoted identifiers (mixed case, a space, a double quote).
-- **Keys:** every allowed type as a key (including `BIGINT` at its maximum, negative and padded `DECIMAL`, `CHAR` padding, `TIMESTAMP(0)` and `(6)`); every refused type; trailing blanks; a five-column composite key paged against Db2's own order.
-- **Values:** `SMALLINT`, `BIGINT` at its maximum, `DECIMAL`, `REAL`, `DOUBLE`, `DECFLOAT`, `CHAR`, `VARCHAR`, `GRAPHIC`, `VARGRAPHIC`, `DATE`, `TIME`, `TIMESTAMP` (0, 6 and 12 digits), `BOOLEAN`, `FOR BIT DATA`, `BLOB`, `CLOB`, `XML` and `NULL` of each; non-ASCII text round-tripped against the bytes Db2 holds; a `CLOB` of 120,000 bytes; and a 65,537-character `CLOB` dead-lettered instead of truncated. Column types not in this list (for example `LONG VARCHAR` and `DBCLOB`) are described in the encoding table of the repository README but were not exercised.
-- **`scan`:** inserts, updates, deletes, an update that changes nothing, a composite-key table, `excludeColumns`, the mass-delete valve (held, then released) and an emptied table, `SCAN_MAX_ROWS_PER_SECOND` slowing a real scan, a restart with the same state directory, and a `400` split down to the one bad row.
-- **`rowchange`:** a first full read, then only changed rows; a delete found only at the periodic full read; a table without a timestamp column refused with a message; a column added later; the write-time-not-commit-time test with two connections.
-- **Platform:** `auto` selects LUW from the server's own product string; `ZOS` is honoured when asked for (and then fails at the catalog, with a warning); `IBMI` is refused at startup.
-- **The least-privilege user:** with exactly the two grants of the script, it cannot connect without `CONNECT`, reads the granted table in both modes, and a table it was not granted is reported as "no SELECT privilege".
-- **Connection:** a wrong password is refused, and a TLS logon to a plain port never returns, which the agent's 90-second deadline turns into an error.
-- **The Docker image** was built and run as uid 1000 with a read-only filesystem, no capabilities and `no-new-privileges`; secrets were read from files; a state volume survived a restart; and non-ASCII text stayed intact even with a wrong `DB2CODEPAGE` in the environment.
-- **Not proven in that run:** the `apt-get install libxml2` line of the Dockerfile. A stand-in library was used to prove that `libxml2` is the only thing the base image lacked.
+- **Keys:** every allowed type as a key (11 cases, including `BIGINT` at its maximum, negative and padded `DECIMAL`, `CHAR` padding, `TIMESTAMP(0)` and `(6)`); every refused type (`REAL`, `DOUBLE`, `DECFLOAT`, `GRAPHIC`, `BOOLEAN`, both `FOR BIT DATA` forms, `CLOB`, `BLOB`, `XML`); trailing blanks (uniqueness, comparison, leading blanks and case, and a stored `'xyz   '` delivered as key `xyz`); a five-column composite key paged with page sizes 7 and 1 against Db2's own order; keys with a NUL, with bytes that are not UTF-8, empty, blank, 500 bytes long, multi-byte and astral, and a composite key over 4,096 characters, each paged one row at a time and each checked to produce no delete and no repeated report.
+- **Values:** `SMALLINT`, `BIGINT` at 2^63−1, `DECIMAL(31,10)`, `DECIMAL(5,2)`, `REAL`, `DOUBLE`, `DECFLOAT(34)`, `CHAR`, `VARCHAR` with non-ASCII, `GRAPHIC`, `VARGRAPHIC`, `DATE`, `TIME`, `TIMESTAMP(0/6/12)`, `BOOLEAN`, both `FOR BIT DATA` forms, `BLOB`, `CLOB`, `XML`, and `NULL` of each; a `CLOB` of 40,000 euro signs (120,000 bytes, above the 32 KB the driver handles in one piece), a `BLOB` of 30,000 bytes, and a 65,537-character `CLOB` dead-lettered instead of truncated; a non-ASCII round trip checked against the bytes Db2 holds; `x<NUL>y`, a `CHAR` of NULs and bytes that are not UTF-8 refused instead of delivered cut or as U+FFFD; a genuine U+FFFD delivered; and every kind of text column (`CHAR`, `VARCHAR` in bytes and in code units, `LONG VARCHAR`, `GRAPHIC`, `VARGRAPHIC`, `LONG VARGRAPHIC`, empty and `NULL`) delivered unchanged.
+- **`scan`:** inserts, updates, deletes, an update that changes nothing, a composite-key table, `excludeColumns` (the column is not in the SQL, not in the record), the mass-delete valve (held, then released) and an emptied table, `SCAN_MAX_ROWS_PER_SECOND` slowing a real scan (60 rows at 40 rows/s: over a second, against under a second uncapped), a restart with the same state directory, a `400` split down to the one bad row, and an update the API refuses (the record stays alive and is not deleted).
+- **`rowchange`:** with a timestamp column: the first full read, then only changed rows, a delete only at the periodic full read, and a read with a `since` that selects by the column on the server; without one: refused, naming the way out; a column added later; the write-time-not-commit-time test with two connections.
+- **Platform:** `auto` selects LUW from the server's own product string (`DB2/LINUXX8664`); `LUW`; `ZOS` honoured when asked for (and then failing at the catalog, with the warning); `IBMI` refused at startup. `auto` refusing a non-LUW product string and the z/OS adapter are covered against fixtures.
+- **The least-privilege user:** as an operating-system user with exactly the two grants of the script, it reads the granted table in both modes, and a table it was not granted is reported as "no SELECT privilege". It cannot connect without `CONNECT` (`SQL1060N`), but that step is only checked where `PUBLIC` has no `CONNECT`, which is not Db2's default. The script itself was run through `db2 -tvf`.
+- **Connection:** a wrong password is refused; the session name is visible to the server; a TLS logon to a plain port never returns, and the agent's deadline turns it into an error.
+- **The Docker image** was built and run: as uid 1000, with a read-only filesystem, no capabilities and `no-new-privileges`; secrets read from files; a state volume that survived a restart (the second run sent nothing, a changed row was sent once); TLS to a (self-signed) API with a custom CA; non-ASCII text intact even with a wrong `DB2CODEPAGE` in the environment; `DB2_PLATFORM=IBMI` refused and `ZOS` warned. **Not proven:** the `apt-get install libxml2` line in the Dockerfile. The machine that built the image could not reach Debian's package servers, so a stand-in `libxml2.so.2` was used to prove that this library is the only thing the base image lacked (without it `ibm_db` does not load; with it, the agent connected, scanned and delivered). Build it in your environment and check.
+
+The read-side measurement is under [Throughput](#throughput). It is not end-to-end throughput.
 
 ### Not verified — test these in your own environment before relying on them
 
 - **Anything but Db2 LUW 12.1.6 on Linux x86_64.** Older and newer LUW versions, LUW on Windows or AIX, pureScale, HADR standbys, and the older CLI drivers you would pin for an old server.
-- **Db2 for z/OS.** The adapter was written from IBM's documentation and unit-tested against fixtures. It has never talked to a mainframe: the product string the driver reports, the catalog column names, EBCDIC code pages and the DB2 Connect licence path are all untested. It never starts without `DB2_PLATFORM=ZOS`, and has no `rowchange`.
+- **Db2 for z/OS.** The adapter reads `SYSIBM.SYSTABLES` and `SYSIBM.SYSCOLUMNS` only (the primary key comes from the `KEYSEQ` column of `SYSCOLUMNS`; `SYSINDEXES` and `SYSKEYS` are not read) and was written from IBM's documentation and unit-tested against fixtures. It has never talked to a mainframe: the product string the driver reports, the catalog column names, EBCDIC code pages and the DB2 Connect licence path are all untested. It never starts without `DB2_PLATFORM=ZOS`, and has no `rowchange`.
 - **Db2 for i.** Not supported.
-- **Older server images.** A check of the current driver against an older Db2 server was attempted and **not done**.
-- **A successful TLS handshake with the database.** What was run: the configuration is validated, the connection string carries `SECURITY=SSL` and the certificate file, and a TLS logon to a plain port was observed. Whether the agent verifies a real server certificate, and what a wrong certificate does, is unproven.
-- **A database that is not UTF-8.** The conversion to the client's UTF-8 is done by Db2 and was not exercised.
+- **The older server images.** An older community image was to be pulled to check the current driver against an older server; the machine could not reach the registry in that session, so this was **not done**.
+- **A successful TLS handshake with the database.** What was run: the configuration is validated (certificate file present, readable, a PEM certificate; refused without `DB2_SSL=true`), the connection string carries `SECURITY=SSL;SSLServerCertificate=` and the file, and a TLS logon to a plain port was observed. An attempt to enable TLS on a second community container to complete a handshake stopped there: IBM's key-database tool in the image could not start (its ICU libraries are missing). Whether the agent verifies a real server certificate, and what a wrong certificate does, is therefore unproven.
+- **A database that is not UTF-8.** The conversion to the client's UTF-8 is done by Db2, and was not exercised.
 - **The `rowchange` caveats** listed above: a clock change, `LOAD`, `IMPORT` and restore, a standby, a transaction held open for more than 5 minutes.
-- **A database with `CUR_COMMIT` disabled, with RCAC or LBAC, or with a restricted catalog** (`RESTRICTIVE`).
-- **A password or name with characters outside printable ASCII.** Tested with ASCII only.
-- **The real ROOTKey API and a real network.** Every run used a stand-in endpoint on the same host.
+- **A database with `CUR_COMMIT` disabled, with RCAC or LBAC, or with the catalog restricted** (`RESTRICTIVE`).
+- **A password or name with characters outside printable ASCII.** Tested only with ASCII.
+- **The real ROOTKey API and a real network.** Every run used a stand-in endpoint on the same host that enforces the documented contract.
 - **Docker hosts other than Linux with the default bridge network**, and the arm64 architecture.
-- **The `apt-get` line of the Dockerfile** that installs `libxml2`.
 
 ---
 
@@ -547,7 +594,7 @@ Everything below was run against a real **Db2 v12.1.6.0** server: IBM's communit
     The name's case does not match (use the JSON form of `DB2_TABLES` for mixed-case names; the short form upper-cases), or `DB2_DATABASE` is not the database that holds it.
   </Accordion>
   <Accordion title="no SELECT privilege, or SQL1060N at logon" icon="user-lock">
-    A grant of `create-connector-user.sql` is missing. `no SELECT privilege` means the table was not granted; `SQL1060N` at logon means the user lacks `CONNECT`.
+    A grant of `create-connector-user.sql` is missing. `no SELECT privilege` means the table was not granted; `SQL1060N` at logon means the user lacks `CONNECT` (and `PUBLIC` holds none: Db2 grants `CONNECT` to `PUBLIC` by default, so on a default database the grant changes nothing).
   </Accordion>
   <Accordion title="SQL30082N" icon="key">
     Wrong user or password. If the password contains `;`, the agent refuses to start with a message about it.
@@ -566,6 +613,12 @@ Everything below was run against a real **Db2 v12.1.6.0** server: IBM's communit
   </Accordion>
   <Accordion title="Refused to start with DB2_PLATFORM or the server's product" icon="server">
     With `auto`, the agent starts only for Db2 LUW. For Db2 for z/OS you can set `DB2_PLATFORM=ZOS`, which is unverified and has no `rowchange`. Db2 for i is not supported.
+  </Accordion>
+  <Accordion title="A row is missing in ROOTKey, or one stays at an old version" icon="magnifying-glass">
+    Look for `rootkey.record.dead_letter`. A row whose key is empty, blank, longer than 4,096 characters, or holds a NUL or bytes that are not valid UTF-8 is refused **once** and never sent. A row with a value that could not be read faithfully, or that the API refuses, keeps its previous version in ROOTKey and is reported on every scan until the data is fixed. The log gives the key as `key_hash` and `key_length`: `printf %s 'THE KEY' | sha256sum | cut -c1-16` gives the digits to look for. See [Keys](#keys).
+  </Accordion>
+  <Accordion title="I re-created the connector and nothing is sent" icon="arrows-rotate">
+    The agent's state is filed under the database, schema and table, not under the Connector API Key, so it believes ROOTKey already holds every row. Stop the agent and delete its state, as described under [Limitations](#limitations); the next scan sends every row.
   </Accordion>
   <Accordion title="Deleted rows do not disappear in ROOTKey" icon="trash">
     In `rowchange` mode a delete is found only by the periodic full read: check `FULL_SCAN_INTERVAL_MINUTES` (the agent logs `rootkey.db2.delete_detection_off` if it is `0`). In either mode, `rootkey.db2.mass_delete_suspected` means the safety valve held the deletions back; see [Mass-delete safety valve](#mass-delete-safety-valve).
