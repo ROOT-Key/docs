@@ -39,12 +39,14 @@ The agent finds changes in one of two ways. You choose with a single setting, `C
 | | `rowscn` (default) | `logminer` |
 |---|---|---|
 | **How changes are found** | Each poll reads the table for rows committed since the last poll (`ORA_ROWSCN`). | Reads the redo log through Oracle LogMiner, then re-reads only the rows it names. |
-| **Cost of a poll** | A full table scan, whatever changed. | Proportional to the redo generated since the last poll, by the whole database. Independent of table size. |
-| **Deletes reach ROOTKey** | After the next full scan (daily by default). | Within about two poll intervals. |
+| **Cost of a poll** | A full table scan, whatever changed (`ORA_ROWSCN` cannot be indexed), plus one row count to find deletes. | Proportional to the redo generated since the last poll, by the whole database. Independent of table size. |
+| **Changes reach ROOTKey** | Within one pause plus one poll. The pause is 60 seconds by default. | Within about two poll intervals. |
+| **Deletes reach ROOTKey** | Within one pause plus one poll: each poll compares row counts. | Within about two poll intervals. |
+| **Commit time of each change** | Not available: the time sent is when the agent saw the change. | Exact (`COMMIT_TIMESTAMP` of the mined change). |
 | **Database user** | `CREATE SESSION` and `READ` on the protected tables. | The same user, plus a user allowed to run LogMiner. |
 | **Database settings changed** | None. | `ARCHIVELOG` mode and minimal supplemental logging. |
 | **Who has to approve it** | The owner of the tables. | Your DBA and, usually, your security team. |
-| **Full table reads** | First run, then at every full scan. | First run only (and after a redo-log gap or DDL on the table). |
+| **Full table reads** | Every poll, and the first run. | First run only (and after a redo-log gap or DDL on the table). |
 
 ### `rowscn` — read-only, nothing to change
 
@@ -57,12 +59,13 @@ The agent finds changes in one of two ways. You choose with a single setting, `C
 
 **Disadvantages**
 
-- Every poll reads the whole table. On a table with hundreds of millions of rows this is the wrong mode.
-- A deleted row leaves nothing to find, so deletes are detected by elimination on the periodic full scan — with a delay of up to `FULL_SCAN_INTERVAL_MINUTES` (24 hours by default).
+- Every poll reads the whole table, changed or not, and a change waits for the pause (60 s by default) plus that scan. Its length depends on your table and hardware: we have **not measured it on a live Oracle database**, so time one poll on your own table before relying on it. When a poll and its pause pass five minutes, the agent logs `rootkey.oracle.lag_budget_exceeded`. On a table with tens of millions of rows this is the wrong mode.
+- A deleted row leaves nothing to find, so every poll also counts the rows and compares the count with what ROOTKey holds; only when Oracle holds fewer does the agent read the key columns and send the deletes. This too was built from Oracle's documented behaviour and a test double, not run on a live Oracle: see [Deletes](#deletes).
+- The time sent for each change is the time the agent saw it, not the commit time.
 
 **Best for**
 
-- Reference data, configuration, contracts, master data: tables up to a few million rows.
+- Reference data, configuration, contracts, master data: all the protected tables together up to a few million rows.
 - Proofs of concept and first deployments.
 - Environments where the security policy forbids log-reading privileges.
 - A small table inside a very busy database, where reading all the redo would cost more than reading the table.
@@ -87,19 +90,35 @@ The agent finds changes in one of two ways. You choose with a single setting, `C
 **Best for**
 
 - Ledgers, transactions, movements, audit tables: large tables that are cheap to follow in this mode once loaded. It does not shorten the first load; see the limit above.
-- Any table where a delete must be reflected promptly.
+- Any table where a change or a delete must be reflected promptly, or where the exact commit time of each change matters.
 - Databases that already run in `ARCHIVELOG` with supplemental logging.
 
 ### Quick decision guide
 
 | Your situation | Use |
 |---|---|
-| Table under a few million rows, deletes may take up to a day to appear | `rowscn` |
+| All protected tables together under a few million rows, a delay of a minute or two is fine | `rowscn` |
 | Nothing may be changed in the database, or log-reading privileges are not allowed | `rowscn` |
-| Table with tens of millions of rows or more | `logminer` |
-| Deletes must appear within minutes | `logminer` |
+| Tables with tens of millions of rows or more, or the agent has logged `lag_budget_exceeded` | `logminer` |
+| Changes and deletes must appear within minutes, with the exact commit time | `logminer` |
+| `ARCHIVELOG` mode, supplemental logging or a LogMiner user cannot be set up | `rowscn` only — keep the tables few and small enough for the delay you accept |
 | Small table in a database with very heavy write activity elsewhere | `rowscn` |
 | Trying the connector for the first time | `rowscn`, then switch |
+
+### How long a change waits
+
+Whatever the mode, a change waits for the **pause** (`POLL_INTERVAL_SECONDS`, 60 seconds by default) plus the **poll**. The pause cannot be set above 300 seconds: the agent refuses to start with a larger value, because nothing in this product should wait for hours. The two modes differ in the poll: `rowscn` scans every protected table in full, `logminer` reads only the redo generated since the last poll. Nothing in either mode waits for the periodic full scan: `FULL_SCAN_INTERVAL_MINUTES` is an integrity net, not a latency.
+
+### The agent never changes mode by itself
+
+`logminer` needs `ARCHIVELOG` mode, database-wide supplemental logging and a user allowed to run LogMiner, all of which only your DBA can set up. The agent therefore never switches by itself: after any poll that makes a change wait more than five minutes, it logs `rootkey.oracle.lag_budget_exceeded`, naming the slowest tables and what to do.
+
+To switch from `rowscn` to `logminer`:
+
+1. Work through [`sql/create-logminer-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/main/oracle/sql/create-logminer-user.sql) with your DBA.
+2. Set `CAPTURE_MODE=logminer` (and the `ORACLE_LOGMINER_*` settings if the LogMiner user is not the main one) and restart the agent.
+
+The first poll reads every table once and sends only what ROOTKey does not already hold; nothing already stored is sent again.
 
 ---
 
@@ -159,15 +178,16 @@ The agent **never writes to your database** in either mode. What differs is how 
 A delete is sent as its own operation and ROOTKey **marks the record deleted**. The record and its history remain and can be restored; ROOTKey purges a deleted record permanently 3 years after the delete. If the same key is inserted again later, it becomes a new live record next to the deleted one.
 
 - In `logminer` mode, each `DELETE` is read from the redo log and sent within about two poll intervals.
-- In `rowscn` mode, deletes are found by the periodic full scan: every row it reads is stamped, and the rows ROOTKey holds that were not stamped are gone. Setting `FULL_SCAN_INTERVAL_MINUTES=0` disables delete detection in this mode.
+- In `rowscn` mode a deleted row leaves nothing to find, so every poll compares counts. The rows of the poll and a `SELECT COUNT(*)` are read in one read-only transaction, so both describe the same moment. If Oracle holds **fewer** rows than ROOTKey holds live, something was deleted: only then the agent reads the table's key columns (an index, not the table), stamps every key that exists and marks the rest deleted. When the counts agree nothing more is read. **A delete is found within one pause plus one poll**, whatever `FULL_SCAN_INTERVAL_MINUTES` says. A pass that fails half-way never produces a delete; if the count cannot be read the poll's rows are still delivered and the agent logs `rootkey.oracle.delete_check_failed`.
+- The periodic full scan (`FULL_SCAN_INTERVAL_MINUTES`, daily by default in `rowscn`) is now only an integrity net: it catches a restored database or a re-created table. `0` turns it off without turning off delete detection.
 
 ### Mass-delete safety valve
 
 A table that suddenly lost a large share of its rows is far more often an accident — a `TRUNCATE`, a failed load, a configuration pointing at the wrong schema — than an intent to delete them, and ROOTKey is the recovery copy for exactly that case.
 
-If a full scan finds more than `MAX_DELETE_PERCENT` (default **20**) of a table's known rows missing, the agent sends **no** delete, logs `rootkey.oracle.mass_delete_suspected` and carries on. To confirm the deletions, set `MAX_DELETE_PERCENT=100`; they are sent by the next full scan. Tables with fewer than 100 known rows are exempt.
+If a full scan (or, in `rowscn` mode, the key pass that follows a lower count) finds more than `MAX_DELETE_PERCENT` (default **20**) of a table's known rows missing, the agent sends **no** delete, logs `rootkey.oracle.mass_delete_suspected` and carries on. To confirm the deletions, set `MAX_DELETE_PERCENT=100`; in `rowscn` mode the next poll sends them, in `logminer` mode the next full scan. Tables with fewer than 100 known rows are exempt.
 
-The valve applies to deletions *inferred* by a full scan. Individual `DELETE` statements read from the redo log in `logminer` mode are facts and are always sent.
+The valve applies to deletions *inferred* by a full scan or by the count comparison of `rowscn`. Individual `DELETE` statements read from the redo log in `logminer` mode are facts and are always sent.
 
 ---
 
@@ -259,7 +279,7 @@ For `logminer` mode, additionally:
     COMMIT;
     ```
 
-    Within one poll interval (`logminer`: two) the agent logs a `Synced HR.EMPLOYEES … sent=1` line and a new version of record `1042` appears in ROOTKey.
+    Within one pause plus one poll (`logminer`: about two polls) the agent logs a `Synced HR.EMPLOYEES … sent=1` line and a new version of record `1042` appears in ROOTKey.
   </Step>
 </Steps>
 
@@ -276,8 +296,8 @@ For `logminer` mode, additionally:
 | `CAPTURE_MODE` | No | `rowscn` | `rowscn` or `logminer`. |
 | `ORACLE_LOGMINER_CONNECT_STRING`, `ORACLE_LOGMINER_USER`, `ORACLE_LOGMINER_PASSWORD` / `_FILE` | No | The main connection | Connection used to run LogMiner. In a multitenant database: a service of `CDB$ROOT` and a common user. |
 | `ROOTKEY_API_URL` | No | `https://api.rootkey.ai` | ROOTKey API base URL. Must use `https://`. |
-| `POLL_INTERVAL_SECONDS` | No | `60` | Pause between two cycles (5–86400). |
-| `FULL_SCAN_INTERVAL_MINUTES` | No | `1440` (`rowscn`), `0` (`logminer`) | How often every row is read again. In `rowscn` mode this is also how often deletes are detected. |
+| `POLL_INTERVAL_SECONDS` | No | `60` | Pause between two cycles (5–300). Every change waits for it, so it cannot be longer than five minutes; a larger value stops the agent at start. |
+| `FULL_SCAN_INTERVAL_MINUTES` | No | `1440` (`rowscn`), `0` (`logminer`) | How often every row is read again, as an integrity net. Deletes do not wait for it. `0` disables it. |
 | `MAX_DELETE_PERCENT` | No | `20` | A full scan that finds more than this share of a table missing sends no delete. `100` disables the check. |
 | `BATCH_SIZE` | No | `100` | Maximum records per request (1–100). |
 | `STATE_DIR` | No | `/var/lib/rootkey-oracle` | Where positions, hashes and the dead-letter file are kept. Must be persistent. |
@@ -356,15 +376,18 @@ The agent logs to stdout/stderr. Use these **stable log markers** for alerting:
 | `rootkey.oracle.logminer_gap` | The redo log no longer covers the position to resume from. Tables are being read again. | Any occurrence — check archived-log retention. |
 | `rootkey.oracle.logminer_resync` | DDL, or a change the log could not describe, on one table. That table is being read again in full. | Review if frequent. If the reason mentions a LOB, add primary-key supplemental logging to the table. |
 | `rootkey.oracle.column_skipped` | A column is not sent and not protected: unsupported type, or a reserved name. | Review once. |
+| `rootkey.oracle.delete_check_failed` | `rowscn`: the row count could not be read, so the deletes of this poll were not looked for. The poll's rows were delivered. | Any repeated occurrence. |
+| `rootkey.oracle.lag_budget_exceeded` | A poll and its pause together took more than five minutes: a change can wait longer than that. The line names the slowest tables. | Any occurrence → switch to `logminer` if in `rowscn` mode; see [The agent never changes mode by itself](#the-agent-never-changes-mode-by-itself). |
 
 ---
 
 ## What Was Verified, and What Was Not
 
-**Verified against real multitenant Oracle databases** — Oracle Database 21c Express Edition and Oracle Database 23ai Free (it reports itself as 26ai Free, 23.26.4) — in both capture modes: the initial load; inserts, updates and deletes with single and composite keys; an `UPDATE` that changes a primary-key value; LOB columns; a delete followed by a re-insert of the same key; transactions open across several cycles; rollbacks; an API outage in the middle of a cycle; archived logs removed while the agent was down; `TRUNCATE` and `ALTER TABLE … MOVE`; delete detection and the mass-delete safety valve in `rowscn` mode; a table with reserved column names; the example Docker Compose deployment (21c XE); and the mining user under the audit policy and profile shown above (23ai Free).
+**Verified against real multitenant Oracle databases** — Oracle Database 21c Express Edition and Oracle Database 23ai Free (it reports itself as 26ai Free, 23.26.4) — in both capture modes: the initial load; inserts, updates and deletes with single and composite keys; an `UPDATE` that changes a primary-key value; LOB columns; a delete followed by a re-insert of the same key; transactions open across several cycles; rollbacks; an API outage in the middle of a cycle; archived logs removed while the agent was down; `TRUNCATE` and `ALTER TABLE … MOVE`; delete detection by the full scan and the mass-delete safety valve in `rowscn` mode (before the per-poll count check described under Deletes); a table with reserved column names; the example Docker Compose deployment (21c XE); and the mining user under the audit policy and profile shown above (23ai Free).
 
 **Not verified — test these in your own environment first:**
 
+- The delete check of `rowscn` mode (the row count in a read-only transaction and the key-only pass) and the length of a `rowscn` poll on a table of your size: they were built from Oracle's documented behaviour and a test double. Run it once against a real table and watch the poll's duration.
 - Oracle 19c itself, RAC, ASM, and Data Guard (including running LogMiner on a standby instead of the primary). No 19c environment was available to us; 21c XE and 23ai Free are not 19c.
 - A non-multitenant database: every test database was a CDB.
 
@@ -391,6 +414,6 @@ If any of this matters for a table, run a periodic full scan as a safety net in 
     The scan runs longer than the undo retention allows. Raise `UNDO_RETENTION`, or move the table to `logminer` mode.
   </Accordion>
   <Accordion title="Deletes do not show up" icon="trash">
-    In `rowscn` mode deletes appear after the next full scan (`FULL_SCAN_INTERVAL_MINUTES`). If the log shows `rootkey.oracle.mass_delete_suspected`, the safety valve held them back: see [Mass-delete safety valve](#mass-delete-safety-valve).
+    In `rowscn` mode deletes appear within one pause plus one poll, found by comparing row counts. If the log shows `rootkey.oracle.delete_check_failed`, the count could not be read. If it shows `rootkey.oracle.mass_delete_suspected`, the safety valve held them back: see [Mass-delete safety valve](#mass-delete-safety-valve).
   </Accordion>
 </AccordionGroup>
