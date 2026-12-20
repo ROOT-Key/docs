@@ -347,7 +347,7 @@ ROOTKey records a version's `createdAt` as the moment **it received** the operat
 | `rowscn`, default pause 60 s | up to the pause plus the time the poll takes (a full table scan) |
 | `logminer`, default pause 60 s | up to about two poll intervals (about 120 s) |
 
-The `logminer` time has a resolution of one second. `COMMIT_TIMESTAMP` carries no time zone, so the agent reads the database server's offset from UTC and subtracts it; a change committed shortly before a daylight-saving switch of the server can be an hour off in the one cycle that straddles it (run the server on UTC to rule that out). **This conversion was not run against a live Oracle database**: compare one test commit with the server's clock on first use.
+The `logminer` time has a resolution of one second. `COMMIT_TIMESTAMP` carries no time zone, so the agent reads the database server's offset from UTC and subtracts it; a change committed shortly before a daylight-saving switch of the server can be an hour off in the one cycle that straddles it (run the server on UTC to rule that out). The conversion was checked on Oracle 26ai Free with the server's time zone set to UTC, Asia/Kolkata (UTC+5:30) and America/New_York (UTC−5): an insert, an update and a delete each carried a time within one second of the commit, and a rolled-back insert was never sent. A commit across a daylight-saving switch was **not** tested: compare one test commit with the server's clock on first use.
 
 Like the rest of the agent, the time describes the **row as it was read**: several changes between two polls arrive as one version, stamped with the last one the log showed.
 
