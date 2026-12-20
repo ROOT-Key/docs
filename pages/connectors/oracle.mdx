@@ -59,8 +59,8 @@ The agent finds changes in one of two ways. You choose with a single setting, `C
 
 **Disadvantages**
 
-- Every poll reads the whole table, changed or not, and a change waits for the pause (60 s by default) plus that scan. Its length depends on your table and hardware: we have **not measured it on a live Oracle database**, so time one poll on your own table before relying on it. When a poll and its pause pass five minutes, the agent logs `rootkey.oracle.lag_budget_exceeded`. On a table with tens of millions of rows this is the wrong mode.
-- A deleted row leaves nothing to find, so every poll also counts the rows and compares the count with what ROOTKey holds; only when Oracle holds fewer does the agent read the key columns and send the deletes. This too was built from Oracle's documented behaviour and a test double, not run on a live Oracle: see [Deletes](#deletes).
+- Every poll reads the whole table, changed or not, and a change waits for the pause (60 s by default) plus that scan. Measured on Oracle 26ai Free (4 vCPUs, agent and database on one host, rows of about 170 bytes): a poll with nothing changed took 0.2 s at 1 million rows and about 2.1 s at 5 million. It depends on the buffer cache and the disks, so time one poll on your own table. When a poll and its pause pass five minutes, the agent logs `rootkey.oracle.lag_budget_exceeded`. On a table with tens of millions of rows this is the wrong mode.
+- A deleted row leaves nothing to find, so every poll also counts the rows and compares the count with what ROOTKey holds; only when Oracle holds fewer does the agent read the key columns and send the deletes. A poll that found a delete took about 4.3 s at 1 million rows and 27 s at 5 million (the key pass reads every key once): see [Deletes](#deletes).
 - The time sent for each change is the time the agent saw it, not the commit time.
 
 **Best for**
@@ -383,11 +383,11 @@ The agent logs to stdout/stderr. Use these **stable log markers** for alerting:
 
 ## What Was Verified, and What Was Not
 
-**Verified against real multitenant Oracle databases** — Oracle Database 21c Express Edition and Oracle Database 23ai Free (it reports itself as 26ai Free, 23.26.4) — in both capture modes: the initial load; inserts, updates and deletes with single and composite keys; an `UPDATE` that changes a primary-key value; LOB columns; a delete followed by a re-insert of the same key; transactions open across several cycles; rollbacks; an API outage in the middle of a cycle; archived logs removed while the agent was down; `TRUNCATE` and `ALTER TABLE … MOVE`; delete detection by the full scan and the mass-delete safety valve in `rowscn` mode (before the per-poll count check described under Deletes); a table with reserved column names; the example Docker Compose deployment (21c XE); and the mining user under the audit policy and profile shown above (23ai Free).
+**Verified against real multitenant Oracle databases** — Oracle Database 21c Express Edition and Oracle Database 23ai Free (it reports itself as 26ai Free, 23.26.4) — in both capture modes: the initial load; inserts, updates and deletes with single and composite keys; an `UPDATE` that changes a primary-key value; LOB columns; a delete followed by a re-insert of the same key; transactions open across several cycles; rollbacks; an API outage in the middle of a cycle; archived logs removed while the agent was down; `TRUNCATE` and `ALTER TABLE … MOVE`; delete detection and the mass-delete safety valve in `rowscn` mode, including the per-poll count check described under Deletes (on 26ai Free: deletes found in the next poll, a delete and an insert in the same poll, a re-inserted key, and the cost of a poll at 1 and 5 million rows); a table with reserved column names; the example Docker Compose deployment (21c XE); and the mining user under the audit policy and profile shown above (23ai Free).
 
 **Not verified — test these in your own environment first:**
 
-- The delete check of `rowscn` mode (the row count in a read-only transaction and the key-only pass) and the length of a `rowscn` poll on a table of your size: they were built from Oracle's documented behaviour and a test double. Run it once against a real table and watch the poll's duration.
+- The duration of a `rowscn` poll on a table of your size and hardware: we measured 1 and 5 million rows on one machine only. Watch the poll's duration and the `lag_budget_exceeded` marker.
 - Oracle 19c itself, RAC, ASM, and Data Guard (including running LogMiner on a standby instead of the primary). No 19c environment was available to us; 21c XE and 23ai Free are not 19c.
 - A non-multitenant database: every test database was a CDB.
 
