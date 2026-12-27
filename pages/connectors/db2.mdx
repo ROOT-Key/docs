@@ -30,7 +30,7 @@ IBM Db2                      ROOTKey agent (your network)             ROOTKey AP
                              Remembers what was accepted
 ```
 
-Unlike the cloud-storage connectors there is no Terraform module: a Db2 database can be on-premises or on any cloud, so the connector is one container that runs wherever it can reach both the database and `api.rootkey.ai`. The source is public: [github.com/ROOT-Key/rootkey-connectors/tree/main/db2](https://github.com/ROOT-Key/rootkey-connectors/tree/main/db2).
+Unlike the cloud-storage connectors there is no Terraform module: a Db2 database can be on-premises or on any cloud, so the connector is one container that runs wherever it can reach both the database and `api.rootkey.ai`. The source is public: [github.com/ROOT-Key/rootkey-connectors/tree/development/db2](https://github.com/ROOT-Key/rootkey-connectors/tree/development/db2).
 
 <Note>
   ROOTKey's cyber resilience guarantee covers recovery — not just detection. A hash alone can tell you a row was tampered with; it cannot give you the row back. Each record therefore carries the row's column values, and every change becomes a new version of that record.
@@ -188,11 +188,11 @@ The agent **never writes to your tables**. It needs a database user that can con
 | | Connector user |
 |---|---|
 | Insert, update, delete, DDL on your tables | No |
-| Create anything | No: it owns no objects |
+| Create anything | The script grants nothing to create, and the user owns no objects. On a default database `PUBLIC` may still let it create tables in its own schema (IBM's documented defaults, not checked here); the agent never does. Create the database `RESTRICTIVE`, or revoke those from `PUBLIC`, to remove it. |
 | Read tables | Only the tables you grant (`SELECT`) |
 | Connect | To this one database (`CONNECT`). Db2 grants `CONNECT` to `PUBLIC` by default, so on a default database this grant changes nothing. |
 
-The two grants are in [`sql/create-connector-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/main/db2/sql/create-connector-user.sql), and both capture modes need exactly these. Db2 LUW has no `CREATE USER`: a user is an account of the operating system, or of the LDAP or Kerberos security plug-in the instance authenticates with, so you create the account first and the script then grants it.
+The two grants are in [`sql/create-connector-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/development/db2/sql/create-connector-user.sql), and both capture modes need exactly these. Db2 LUW has no `CREATE USER`: a user is an account of the operating system, or of the LDAP or Kerberos security plug-in the instance authenticates with, so you create the account first and the script then grants it.
 
 - **`GRANT SELECT` on a table gives every column.** Db2 LUW has no column-level `SELECT` privilege. `excludeColumns` decides what the agent sends: an excluded column is left out of the query itself, not filtered afterwards.
 - **Row and column access control (RCAC) and label-based access control (LBAC).** Db2 applies them before the agent sees the data. If the table has RCAC row permissions or LBAC labels, the agent sees only the rows its user may see: the rest look absent, and a row that becomes invisible is marked deleted in ROOTKey after the next scan (the [mass-delete safety valve](#mass-delete-safety-valve) holds back a large number of them). If it has RCAC column masks, the agent sends the **masked** values. None of this was tested.
@@ -339,7 +339,7 @@ If a full read finds more than `MAX_DELETE_PERCENT` (default **20**) of a table'
   </Step>
 
   <Step title="Create the database user">
-    Create the operating-system (or LDAP or Kerberos) account first. Then edit the user name and the table list in [`sql/create-connector-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/main/db2/sql/create-connector-user.sql) and run it as a user with `SECADM` or `DBADM`, connected to the database that holds the tables:
+    Create the operating-system (or LDAP or Kerberos) account first. Then edit the user name and the table list in [`sql/create-connector-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/development/db2/sql/create-connector-user.sql) and run it as a user with `SECADM` or `DBADM`, connected to the database that holds the tables:
 
     ```bash
     db2 connect to APPDB
@@ -478,7 +478,7 @@ DB2_PORT=50001
 DB2_SSL_CERT_FILE=/run/secrets/db2_server_cert
 ```
 
-The full reference is in the [repository README](https://github.com/ROOT-Key/rootkey-connectors/tree/main/db2#configuration).
+The full reference is in the [repository README](https://github.com/ROOT-Key/rootkey-connectors/tree/development/db2#configuration).
 
 ---
 
@@ -527,7 +527,7 @@ The agent sends a column only if it can render its value as text in a form that 
 | Any column whose name is reserved by ROOTKey: it starts with `__`, contains `constructor`, or is exactly `prototype`, `eval`, `Function`, `setTimeout` or `setInterval` (case-sensitive) | A record cannot carry a field with such a name; the API refuses it (`reason=reserved_name`). |
 | Any column in `excludeColumns` | You asked for it. It is left out of the query itself. |
 
-Values are converted to text **inside the database**, so a record, and its hash, does not depend on the client's settings, locale or machine. Numbers are never rounded: a `DECIMAL` or `BIGINT` that would lose a digit as a JavaScript number is sent as a string. The full table of encodings is in the [repository README](https://github.com/ROOT-Key/rootkey-connectors/tree/main/db2#how-column-values-are-encoded).
+Values are converted to text **inside the database**, so a record, and its hash, does not depend on the client's settings, locale or machine. Numbers are never rounded: a `DECIMAL` or `BIGINT` that would lose a digit as a JavaScript number is sent as a string. The full table of encodings is in the [repository README](https://github.com/ROOT-Key/rootkey-connectors/tree/development/db2#how-column-values-are-encoded).
 
 ---
 
