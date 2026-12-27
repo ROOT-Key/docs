@@ -66,6 +66,7 @@
               "pages/connectors/r2",
               "pages/connectors/oracle",
               "pages/connectors/postgresql",
+              "pages/connectors/db2",
               "pages/connectors/rules"
             ]
           },

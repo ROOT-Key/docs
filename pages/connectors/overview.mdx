@@ -13,7 +13,7 @@ Connectors bridge your existing storage infrastructure and the ROOTKey platform.
 
 This means teams that manage files in Amazon S3, Cloudflare R2, SharePoint, or OneDrive can achieve full blockchain-backed integrity guarantees without writing a single line of code.
 
-**Database connectors** do the same for structured data: an agent running in your network follows the tables you choose in Oracle Database or PostgreSQL and sends every inserted, updated or deleted row to ROOTKey as a versioned **record**. See [Database Connectors](#database-connectors).
+**Database connectors** do the same for structured data: an agent running in your network follows the tables you choose in Oracle Database, PostgreSQL or IBM Db2 and sends every inserted, updated or deleted row to ROOTKey as a versioned **record**. See [Database Connectors](#database-connectors).
 
 ### The problem they solve
 
@@ -58,9 +58,9 @@ Database connectors protect **table rows** instead of files, and differ from the
 | **Destination in ROOTKey** | A vault | A table — one connector per source table |
 | **What you deploy** | A Terraform module in your cloud account | One container (the agent) in your own network, next to the database |
 | **Filtering rules** | Yes | No — you choose the tables and can exclude columns |
-| **Deletes at the source** | Not propagated | The record is **marked deleted** in ROOTKey; it and its history are kept and can be restored until ROOTKey purges it permanently 3 years after the delete |
+| **Deletes at the source** | Not propagated | The record is **marked deleted** in ROOTKey; it and its history are kept and can be restored until ROOTKey purges it permanently after the organisation's retention period (by default 3 years, 1,095 days, after the delete; configurable per organisation) |
 
-Each database connector offers two **capture modes**: a read-only mode that needs nothing changed in the database, and a log-based mode for very large or very busy tables. Each connector's page explains when to use which, and what the database user of each mode can and cannot do.
+Each database connector offers two **capture modes**. Oracle Database and PostgreSQL offer a read-only mode that needs nothing changed in the database, and a log-based mode for very large or very busy tables. IBM Db2 offers a read-only mode and a mode that uses a `ROW CHANGE TIMESTAMP` column; it has **no log-based capture yet**, and it is verified only on Db2 for Linux, UNIX and Windows 12.1.6 (Linux x86_64). Db2 for z/OS is unverified and Db2 for i is not supported. Each connector's page explains when to use which, and what the database user of each mode can and cannot do.
 
 Your database credentials stay in the agent, inside your infrastructure. ROOTKey never connects to your database.
 
@@ -86,6 +86,9 @@ Your database credentials stay in the agent, inside your infrastructure. ROOTKey
   </Card>
   <Card title="PostgreSQL" icon="database" href="/pages/connectors/postgresql">
     Protect the rows of PostgreSQL tables with a self-hosted agent — read-only, or through logical replication for very large tables.
+  </Card>
+  <Card title="IBM Db2" icon="database" href="/pages/connectors/db2">
+    Protect the rows of Db2 tables with a self-hosted agent that reads them with a SELECT-only user. Verified on Db2 for Linux, UNIX and Windows 12.1.6 only; no log-based capture yet.
   </Card>
 </CardGroup>
 
@@ -155,6 +158,9 @@ Each database connector is linked to exactly one ROOTKey **table**, and receives
   </Card>
   <Card title="PostgreSQL" icon="database" href="/pages/connectors/postgresql">
     Run the ROOTKey agent next to your PostgreSQL database and choose between the read-only and logical replication capture modes.
+  </Card>
+  <Card title="IBM Db2" icon="database" href="/pages/connectors/db2">
+    Run the ROOTKey agent next to your Db2 database and choose between the table read and the row change timestamp capture modes. Read what was verified first.
   </Card>
   <Card title="Filtering Rules" icon="filter" href="/pages/connectors/rules">
     Control which files are anchored using inclusion and exclusion rules.
