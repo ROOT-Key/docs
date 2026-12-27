@@ -22,7 +22,7 @@ Oracle Database              ROOTKey agent (your network)             ROOTKey AP
                              Remembers what was accepted
 ```
 
-Unlike the cloud-storage connectors there is no Terraform module: an Oracle database can be on-premises, on OCI or on any cloud, so the connector is one container that runs wherever it can reach both the database listener and `api.rootkey.ai`. The source is public: [github.com/ROOT-Key/rootkey-connectors/tree/main/oracle](https://github.com/ROOT-Key/rootkey-connectors/tree/main/oracle).
+Unlike the cloud-storage connectors there is no Terraform module: an Oracle database can be on-premises, on OCI or on any cloud, so the connector is one container that runs wherever it can reach both the database listener and `api.rootkey.ai`. The source is public: [github.com/ROOT-Key/rootkey-connectors/tree/development/oracle](https://github.com/ROOT-Key/rootkey-connectors/tree/development/oracle).
 
 <Note>
   ROOTKey's cyber resilience guarantee covers recovery — not just detection. A hash alone can tell you a row was tampered with; it cannot give you the row back. Each record therefore carries the row's column values, and every change becomes a new version of that record.
@@ -119,7 +119,7 @@ The agent **never writes to your database** in either mode. What differs is how 
 
 ### Controls for `logminer` mode
 
-- **Minimum grants, no write access.** The mining user gets `CREATE SESSION`, `LOGMINING`, `EXECUTE` on `DBMS_LOGMNR` and `SELECT` on six `V$` views. It gets no table privilege at all. The exact script is in the repository ([`sql/create-logminer-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/main/oracle/sql/create-logminer-user.sql)).
+- **Minimum grants, no write access.** The mining user gets `CREATE SESSION`, `LOGMINING`, `EXECUTE` on `DBMS_LOGMNR` and `SELECT` on six `V$` views. It gets no table privilege at all. The exact script is in the repository ([`sql/create-logminer-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/development/oracle/sql/create-logminer-user.sql)).
 - **Audit it.** Put the mining user under a Unified Auditing policy, so that every session and every LogMiner call is recorded and you can show what was read and when:
 
   ```sql
@@ -198,9 +198,9 @@ For `logminer` mode, additionally:
   </Step>
 
   <Step title="Create the database user">
-    Edit the password and the table list in [`sql/create-connector-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/main/oracle/sql/create-connector-user.sql) and run it as a DBA, connected to the PDB that holds the tables. It creates a user with `CREATE SESSION` and `READ` on those tables.
+    Edit the password and the table list in [`sql/create-connector-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/development/oracle/sql/create-connector-user.sql) and run it as a DBA, connected to the PDB that holds the tables. It creates a user with `CREATE SESSION` and `READ` on those tables.
 
-    For `logminer` mode, also work through [`sql/create-logminer-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/main/oracle/sql/create-logminer-user.sql) with your DBA. Read it before running: unlike the default mode, it changes database-level settings.
+    For `logminer` mode, also work through [`sql/create-logminer-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/development/oracle/sql/create-logminer-user.sql) with your DBA. Read it before running: unlike the default mode, it changes database-level settings.
   </Step>
 
   <Step title="Store the secrets as files">
@@ -299,7 +299,7 @@ For `logminer` mode, additionally:
 | `excludeColumns` | Columns that must never leave the database. They are left out of the query itself. |
 | `keyColumns` | The columns that uniquely identify a row, for tables with no `PRIMARY KEY` constraint. |
 
-The full reference is in the [repository README](https://github.com/ROOT-Key/rootkey-connectors/tree/main/oracle#configuration).
+The full reference is in the [repository README](https://github.com/ROOT-Key/rootkey-connectors/tree/development/oracle#configuration).
 
 ---
 

@@ -9,7 +9,7 @@ icon: cloud
 
 ## How It Works
 
-The OneDrive connector is a self-contained integration that runs **entirely inside your Azure subscription**. ROOTKey publishes a [Terraform module](https://github.com/ROOT-Key/rootkey-connectors/tree/main/onedrive) that you deploy once. The module wires up an Azure Function App that subscribes to Microsoft Graph webhook notifications for one OneDrive drive. When the drive changes, the function runs a Graph delta query to identify the new/updated files and streams each file to the ROOTKey API authenticated with your **Connector API Key**.
+The OneDrive connector is a self-contained integration that runs **entirely inside your Azure subscription**. ROOTKey publishes a [Terraform module](https://github.com/ROOT-Key/rootkey-connectors/tree/development/onedrive) that you deploy once. The module wires up an Azure Function App that subscribes to Microsoft Graph webhook notifications for one OneDrive drive. When the drive changes, the function runs a Graph delta query to identify the new/updated files and streams each file to the ROOTKey API authenticated with your **Connector API Key**.
 
 ROOTKey stores the file and anchors it on-chain, enabling both integrity verification and **full file recovery** in the event of corruption, ransomware, or accidental deletion.
 
@@ -509,7 +509,7 @@ To anchor only specific files (e.g., only PDFs, or exclude temporary files), con
 
 ## Source code
 
-The Terraform module and Function App source live in the public [ROOT-Key/rootkey-connectors](https://github.com/ROOT-Key/rootkey-connectors) repository under the [`onedrive/`](https://github.com/ROOT-Key/rootkey-connectors/tree/main/onedrive) directory. The code is licensed under the Apache License 2.0 — you are free to fork it, audit it, or pin to a specific commit if your change-management process requires it.
+The Terraform module and Function App source live in the public [ROOT-Key/rootkey-connectors](https://github.com/ROOT-Key/rootkey-connectors) repository under the [`onedrive/`](https://github.com/ROOT-Key/rootkey-connectors/tree/development/onedrive) directory. The code is licensed under the Apache License 2.0 — you are free to fork it, audit it, or pin to a specific commit if your change-management process requires it.
 
 ---
 
