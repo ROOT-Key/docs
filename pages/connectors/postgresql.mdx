@@ -22,7 +22,7 @@ PostgreSQL                   ROOTKey agent (your network)             ROOTKey AP
                              Remembers what was accepted
 ```
 
-Unlike the cloud-storage connectors there is no Terraform module: a PostgreSQL database can be on-premises or on any cloud, so the connector is one container that runs wherever it can reach both the database and `api.rootkey.ai`. The source is public: [github.com/ROOT-Key/rootkey-connectors/tree/main/postgres](https://github.com/ROOT-Key/rootkey-connectors/tree/main/postgres).
+Unlike the cloud-storage connectors there is no Terraform module: a PostgreSQL database can be on-premises or on any cloud, so the connector is one container that runs wherever it can reach both the database and `api.rootkey.ai`. The source is public: [github.com/ROOT-Key/rootkey-connectors/tree/development/postgres](https://github.com/ROOT-Key/rootkey-connectors/tree/development/postgres).
 
 <Note>
   ROOTKey's cyber resilience guarantee covers recovery — not just detection. A hash alone can tell you a row was tampered with; it cannot give you the row back. Each record therefore carries the row's column values, and every change becomes a new version of that record.
@@ -217,9 +217,9 @@ The server setting, the publication and each table's identity are checked at the
   </Step>
 
   <Step title="Create the database role">
-    Edit the password, database and table list in [`sql/create-connector-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/main/postgres/sql/create-connector-user.sql) and run it as a superuser or as the tables' owner.
+    Edit the password, database and table list in [`sql/create-connector-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/development/postgres/sql/create-connector-user.sql) and run it as a superuser or as the tables' owner.
 
-    For `logical` mode, also work through [`sql/create-replication-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/main/postgres/sql/create-replication-user.sql) with your DBA. Read it before running: unlike the default mode, it relies on a server setting and creates a publication in your database.
+    For `logical` mode, also work through [`sql/create-replication-user.sql`](https://github.com/ROOT-Key/rootkey-connectors/blob/development/postgres/sql/create-replication-user.sql) with your DBA. Read it before running: unlike the default mode, it relies on a server setting and creates a publication in your database.
   </Step>
 
   <Step title="Store the secrets as files">
@@ -330,7 +330,7 @@ POSTGRES_TABLES=public.orders
 ROOTKEY_API_KEY_FILE=/run/secrets/key_public_orders
 ```
 
-The full reference is in the [repository README](https://github.com/ROOT-Key/rootkey-connectors/tree/main/postgres#configuration).
+The full reference is in the [repository README](https://github.com/ROOT-Key/rootkey-connectors/tree/development/postgres#configuration).
 
 ---
 
