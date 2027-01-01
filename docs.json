@@ -275,6 +275,7 @@
               "api-reference/platform/endpoint/files/abort-file-upload",
               "api-reference/platform/endpoint/files/validate-file",
               "api-reference/platform/endpoint/files/download-file",
+              "api-reference/platform/endpoint/files/get-download-url",
               "api-reference/platform/endpoint/files/generate-audit-report",
               "api-reference/platform/endpoint/files/delete-file",
               "api-reference/platform/endpoint/files/list-deleted-files",
@@ -319,6 +320,7 @@
               "api-reference/platform/endpoint/recovery/schedule-recovery-point",
               "api-reference/platform/endpoint/recovery/get-recovery-point",
               "api-reference/platform/endpoint/recovery/download-recovery-point",
+              "api-reference/platform/endpoint/recovery/get-recovery-point-download-url",
               "api-reference/platform/endpoint/recovery/delete-recovery-point"
             ]
           }
