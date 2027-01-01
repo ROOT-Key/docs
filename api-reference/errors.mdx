@@ -31,8 +31,9 @@ Branch on `errorCode` rather than on `message` when you handle an error in code,
 | --- | --- |
 | `400` Bad Request | The request failed a check, and the `errorCode` says which. A step ROOTKey runs on your behalf can also refuse it ([`request_rejected`](#request_rejected)). A body that cannot be parsed, such as invalid JSON, also gets a `400`, without an `errorCode`. A personal access token adds [`organization_header_required`](#organization_header_required), and a request that carries both an API key and a personal access token gets [`conflicting_credentials`](#conflicting_credentials). |
 | `401` Unauthorized | The `x-api-key` header is missing, or the key is malformed, unknown, inactive or belongs to the other data set (test or live). Every one of these gets the same `401` with the `message` `Access Denied` and no `errorCode`, so the response never says which it was. A personal access token that is missing, malformed, unknown, revoked or expired gets one identical `401`, so the response never says which. |
-| `403` Forbidden | The key is valid, but the request is not allowed: for example, your organization has no subscription ([`resource_not_found`](#resource_not_found)), your plan does not include the feature ([`unauthorized_access`](#unauthorized_access), or [`feature_not_found`](#feature_not_found) for an audit report), an access rule set for your organization blocks the request ([`access_policy_denied`](#access_policy_denied)), or a Restricted vault is being downloaded from a country your organization does not allow ([`geofence_blocked`](#geofence_blocked)). A personal access token can also be refused because the organization, the user or the token does not allow the request: see [Personal access tokens and agents](#personal-access-tokens-and-agents). |
+| `403` Forbidden | The key is valid, but the request is not allowed: for example, your organization has no subscription ([`resource_not_found`](#resource_not_found)), your plan does not include the feature ([`unauthorized_access`](#unauthorized_access), or [`feature_not_found`](#feature_not_found) for an audit report), an access rule set for your organization blocks the request ([`access_policy_denied`](#access_policy_denied)), or a file or recovery point of a Restricted vault is being downloaded from a country your organization does not allow ([`geofence_blocked`](#geofence_blocked)). A personal access token can also be refused because the organization, the user or the token does not allow the request: see [Personal access tokens and agents](#personal-access-tokens-and-agents). |
 | `404` Not Found | The vault, table, file, record or recovery point does not exist in your organization ([`resource_not_found`](#resource_not_found)). A path the API does not have also gets a `404`, with an HTML body instead of JSON; so does `GET /me`, `GET /organizations` or `GET /organization` with an API key, because only a personal access token can call them. |
+| `405` Method Not Allowed | A `HEAD` request to [Get a download URL](/api-reference/platform/endpoint/files/get-download-url), [Download recovery point](/api-reference/platform/endpoint/recovery/download-recovery-point) or [Get a recovery point download URL](/api-reference/platform/endpoint/recovery/get-recovery-point-download-url). Send a `GET`. There is no body, so no `errorCode`. |
 | `409` Conflict | The request conflicts with the current state of the resource, such as adding a version to a deleted file. Restore the file first. |
 | `410` Gone | The vault, file or record was permanently removed, so it can no longer be restored or downloaded. A direct upload that expired ([`file_upload_expired`](#file_upload_expired)) also gets it, and so does Create file where it is turned off ([`legacy_file_upload_disabled`](#legacy_file_upload_disabled)). |
 | `413` Payload Too Large | The upload or the request body is larger than the API accepts. A direct upload over 5 GiB gets [`file_too_large`](#file_too_large); otherwise there is no `errorCode`. |
@@ -98,7 +99,7 @@ Add a little random delay to every wait, so that clients refused together do not
 
 ### `geofence_blocked`
 - **Status:** 403
-- **Problem:** You tried to download a file from a vault classified Restricted, your organization limits access to its Restricted vaults to a list of countries, and the request came from outside that list or from a location ROOTKey could not determine. The `message` is `This Restricted vault cannot be accessed from your current location.` The location is judged from the IP address the request reaches ROOTKey from, so a VPN, a proxy or a cloud region in another country counts.
+- **Problem:** You tried to download a file from a vault classified Restricted, or a recovery point that holds such a vault, your organization limits access to its Restricted vaults to a list of countries, and the request came from outside that list or from a location ROOTKey could not determine. The `message` is `This Restricted vault cannot be accessed from your current location.` The location is judged from the IP address the request reaches ROOTKey from, so a VPN, a proxy or a cloud region in another country counts.
 - **Solution:** Download from a location inside the allowed list. To change the list, ask an organization administrator, or contact [support@rootkey.ai](mailto:support@rootkey.ai).
 
 <span id="resource-not-active" className="error-alias" />
@@ -135,6 +136,13 @@ Add a little random delay to every wait, so that clients refused together do not
 - **Status:** 400
 - **Problem:** A parameter of [List vaults](/api-reference/platform/endpoint/vaults/list-vaults), [List tables](/api-reference/platform/endpoint/tables/list-tables) or [List the organizations a token can act in](/api-reference/platform/endpoint/identity/list-organizations) has a value ROOTKey cannot use, such as a `limit` outside its range or an `order` that is not `asc` or `desc`. The `details` array lists each offending parameter as a `field` and a `message`; it never repeats the value you sent.
 - **Solution:** Correct the parameters named in `details`, then send the request again.
+
+<span id="invalid-request-arguments" className="error-alias" />
+
+### `invalid_request_arguments`
+- **Status:** 400
+- **Problem:** A value in the request is not one the endpoint accepts: for example, a `disposition` other than `attachment` when you ask for a [download URL](/api-reference/platform/endpoint/files/get-download-url).
+- **Solution:** Correct the value described in the `message`, then send the request again.
 
 <span id="invalid-cursor" className="error-alias" />
 
@@ -254,6 +262,13 @@ Add a little random delay to every wait, so that clients refused together do not
 - **Status:** 410
 - **Problem:** You asked to download a file that was deleted and then permanently removed once its retention period ended, so there is no content left to download. The `message` is `File <id> was permanently deleted per retention policy`.
 - **Solution:** The content cannot be recovered. Upload your own copy as a new file if you still need it in ROOTKey.
+
+<span id="content-url-not-available" className="error-alias" />
+
+### `content_url_not_available`
+- **Status:** 409
+- **Problem:** You asked for a [download URL](/api-reference/platform/endpoint/files/get-download-url) of a file that is delivered watermarked, because it is classified Confidential, Sensitive or Restricted. The `message` is `This file is delivered watermarked: download it through the download route.`
+- **Solution:** Download it with [Download file](/api-reference/platform/endpoint/files/download-file).
 
 <span id="unauthorized-access" className="error-alias" />
 

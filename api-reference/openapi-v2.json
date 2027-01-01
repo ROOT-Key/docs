@@ -2038,6 +2038,150 @@
         "description": "A personal access token with the `rootkey.read` scope can call it."
       }
     },
+    "/platform/files/{fileId}/download-url": {
+      "get": {
+        "summary": "Get a download URL",
+        "description": "Returns a short-lived URL for the content of a file, instead of the content itself. Fetch the URL with no credential before `expiresAt`, five minutes after it is issued. The URL works for anyone who has it until then, so do not store or share it; ask for a new one when you need it. The checks are the same as for [Download file](/api-reference/platform/endpoint/files/download-file), and each URL issued is recorded on the file's history as a direct download, whether or not it is fetched. Files classified Confidential, Sensitive or Restricted are delivered watermarked and never get a URL: use Download file for them. A `HEAD` request is refused with `405`. A personal access token with the `rootkey.read` scope can call it.",
+        "tags": [
+          "api-v1-files"
+        ],
+        "security": [
+          {
+            "x-api-key": []
+          },
+          {
+            "personalAccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "disposition",
+            "in": "query",
+            "required": false,
+            "description": "Send `attachment` to get a URL that saves the file under its name (`Content-Disposition: attachment`). Without it, the URL carries no file name. Any other value, an empty one or a repeated parameter is refused with `invalid_request_arguments`.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "attachment"
+              ]
+            }
+          },
+          {
+            "$ref": "#/components/parameters/OrganizationHeader"
+          },
+          {
+            "$ref": "#/components/parameters/TestModeHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "url",
+                    "expiresAt",
+                    "fileName"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "format": "uri",
+                      "description": "Where to fetch the content."
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "When the URL stops working."
+                    },
+                    "fileName": {
+                      "type": "string",
+                      "description": "The file's name, with its extension."
+                    },
+                    "attachment": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ],
+                      "description": "Present only when you sent `disposition=attachment`."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/DomainError"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "The request is not allowed: for example, `access_policy_denied` or `geofence_blocked`, or a personal access token the organization, the user or the token does not allow.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`resource_not_found`: no such file in your organization.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`content_url_not_available`: the file is delivered watermarked. Download it with [Download file](/api-reference/platform/endpoint/files/download-file).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainErrorResponse"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "`file_permanently_deleted`: the content was removed once its retention period ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "`service_unavailable`: try again after the number of seconds in `Retry-After`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/platform/files/{fileId}/history": {
       "get": {
         "summary": "Fetch file history",
@@ -2271,7 +2415,8 @@
                   },
                   "ownerVault": {
                     "type": "string",
-                    "example": "0xdf67CA8286510997567685c0385ECeAb11C23C92"
+                    "example": "0xdf67CA8286510997567685c0385ECeAb11C23C92",
+                    "description": "Address of the file's vault. It does not choose which vault is checked: `ownership` is about the vault that holds the file."
                   }
                 }
               }
@@ -3360,7 +3505,7 @@
     "/platform/recovery-point/{recoveryPointId}/download": {
       "get": {
         "summary": "Download recovery point",
-        "description": "Returns the recovery point archive. The archive is encrypted with the one-time password returned when the recovery point was created. Not available to personal access tokens or agents: a request that carries one is refused with `agent_route_not_available`. Use an API key, or the ROOTKey app.",
+        "description": "Returns the recovery point archive. The archive is encrypted with the one-time password returned when the recovery point was created. Not available to personal access tokens or agents: a request that carries one is refused with `agent_route_not_available`. Use an API key, or the ROOTKey app. Downloading asks what downloading its files asks: if the recovery point holds a vault classified Restricted and your organization limits its Restricted vaults to a list of countries, a request from outside that list is refused with `geofence_blocked`. Each download is recorded in the organization's activity log. A `HEAD` request is refused with `405`.",
         "tags": [
           "api-v1-recovery-points"
         ],
@@ -3399,7 +3544,7 @@
             "description": "Unauthenticated"
           },
           "403": {
-            "description": "A personal access token was used: this endpoint is not available to agents (`agent_route_not_available`).",
+            "description": "The request is not allowed: `geofence_blocked` or `access_policy_denied`, a missing permission or plan feature, or a personal access token, since this endpoint is not available to agents (`agent_route_not_available`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3409,10 +3554,114 @@
             }
           },
           "404": {
-            "description": "Recovery point not found"
+            "description": "`resource_not_found`: no such recovery point, or its archive is not available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainErrorResponse"
+                }
+              }
+            }
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/platform/recovery-point/{recoveryPointId}/download-url": {
+      "get": {
+        "summary": "Get a recovery point download URL",
+        "description": "Returns a short-lived URL for the recovery point archive, instead of the archive itself. Fetch the URL with no credential before `expiresAt`, 60 seconds after it is issued; the archive is saved under `fileName`. The URL works for anyone who has it until then, so do not store or share it. The archive is encrypted with the one-time password returned when the recovery point was created, which this endpoint does not return. The checks are the same as for [Download recovery point](/api-reference/platform/endpoint/recovery/download-recovery-point), and each URL issued is recorded in the organization's activity log as a download, whether or not it is fetched. A `HEAD` request is refused with `405`. Not available to personal access tokens or agents: a request that carries one is refused with `agent_route_not_available`. Use an API key, or the ROOTKey app.",
+        "tags": [
+          "api-v1-recovery-points"
+        ],
+        "security": [
+          {
+            "x-api-key": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "recoveryPointId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "url",
+                    "expiresAt",
+                    "fileName"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "format": "uri",
+                      "description": "Where to fetch the archive."
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "When the URL stops working."
+                    },
+                    "fileName": {
+                      "type": "string",
+                      "description": "The name the archive is saved under."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/DomainError"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "The request is not allowed: `geofence_blocked` or `access_policy_denied`, a missing permission or plan feature, or a personal access token, since this endpoint is not available to agents (`agent_route_not_available`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`resource_not_found`: no such recovery point, or its archive is not available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "description": "`service_unavailable`: try again after the number of seconds in `Retry-After`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -4517,9 +4766,6 @@
           "integrity": {
             "type": "number"
           },
-          "url": {
-            "type": "string"
-          },
           "isTest": {
             "type": "boolean"
           },
@@ -4946,7 +5192,7 @@
             "properties": {
               "ownership": {
                 "type": "boolean",
-                "description": "Whether the submitting party owns the anchored file"
+                "description": "Whether the anchored file belongs to the vault that holds it. For a file, the `ownerVault` you send does not change the vault that is checked."
               },
               "integrity": {
                 "type": "boolean",
